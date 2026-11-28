@@ -1,12 +1,11 @@
 using Microsoft.Extensions.AI;
 using OD.AI;
-using OllamaSharp;
 using TextAid.Core;
 
 namespace TextAid.AI;
 
 /// <summary>Adapts TextAid's Ollama connections and model administration.</summary>
-public sealed class OllamaChatClientFactory(Func<HttpClient>? createHttpClient = null)
+public sealed class OllamaChatClientFactory
 {
     /// <summary>Acquires a client for the saved this-device connection.</summary>
     public Task<IChatClient> CreateLocalAsync(TextTransformationSettings settings, CancellationToken cancellationToken) =>
@@ -66,64 +65,68 @@ public sealed class OllamaChatClientFactory(Func<HttpClient>? createHttpClient =
             AllowPrivateHttpHostNames = category == ConnectionCategory.OnPremises
         }, cancellationToken);
 
-    /// <summary>Determines whether the selected model is currently held in the Ollama server's memory.</summary>
-    public async Task<bool> IsModelLoadedAsync(TextTransformationSettings settings, CancellationToken cancellationToken)
-        => await GetModelStateAsync(settings, cancellationToken) is not null;
-
-    /// <summary>Reads running-model memory, context, and expiry metadata without generating content.</summary>
+    /// <summary>Reads running-model memory, context, and expiry through OD.AI without generating content.</summary>
     public async Task<OllamaModelState?> GetModelStateAsync(TextTransformationSettings settings, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        using var timeout = new CancellationTokenSource(settings.Timeout);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        using var httpClient = CreateInferenceTransport(settings.Endpoint);
-        using var client = new OllamaApiClient(httpClient, settings.Model);
-        IEnumerable<OllamaSharp.Models.RunningModel> models = await client.ListRunningModelsAsync(linked.Token);
-        foreach (OllamaSharp.Models.RunningModel model in models)
-        {
-            string? name = model.Name ?? model.ModelName;
-            if (!IsSameModel(name, settings.Model)) continue;
-            return new OllamaModelState(model.Size, model.SizeVram, model.ContextLength > 0 ? model.ContextLength : null, model.ExpiresAt);
-        }
-        return null;
+        const ConnectionCategory category = ConnectionCategory.ThisDeviceOnly;
+        // The inventory is engine-wide and does not use the target's model identifier.
+        ChatTarget target = CreateTarget(settings.Endpoint, "inventory:latest", settings.Timeout, category);
+        await using var context = await OpenContextAsync(category, cancellationToken).ConfigureAwait(false);
+        await using var administrator = await context.CreateOllamaModelAdministratorAsync(target,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        var inventory = await administrator.GetInventoryAsync(cancellationToken).ConfigureAwait(false);
+        string model = CanonicalModelTag(settings.Model);
+        var resident = inventory.Resident.Models?
+            .FirstOrDefault(entry => string.Equals(CanonicalModelTag(entry.Model), model, StringComparison.OrdinalIgnoreCase));
+        return resident is null ? null : new OllamaModelState(resident.SizeBytes, resident.VramBytes,
+            resident.ContextLength, resident.ExpiresAt);
     }
 
-    /// <summary>Loads a selected model without generating visible user content.</summary>
-    public async Task WarmupAsync(TextTransformationSettings settings, CancellationToken cancellationToken)
+    /// <summary>Requests a local load through OD.AI. An unsupported preload leaves model loading to chat.</summary>
+    public async Task<bool> WarmupAsync(TextTransformationSettings settings, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        using var timeout = new CancellationTokenSource(settings.Timeout);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        using var httpClient = CreateInferenceTransport(settings.Endpoint);
-        using var client = new OllamaApiClient(httpClient, settings.Model);
-        var request = new OllamaSharp.Models.GenerateRequest
+        const ConnectionCategory category = ConnectionCategory.ThisDeviceOnly;
+        ChatTarget target = CreateTarget(settings.Endpoint, CanonicalModelTag(settings.Model), settings.Timeout, category);
+        await using var context = await OpenContextAsync(category, cancellationToken).ConfigureAwait(false);
+        OllamaModelAdministrator administrator;
+        try
         {
-            Model = settings.Model,
-            Prompt = string.Empty,
-            Options = new OllamaSharp.Models.RequestOptions { NumCtx = settings.ContextSize }
-        };
+            administrator = await context.CreateOllamaModelAdministratorAsync(target,
+                (request, _) => ValueTask.FromResult(request.Operation == OllamaModelOperation.Load),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OdAiException error) when (error.Kind == OdAiErrorKind.InvalidConfiguration)
+        {
+            // Some valid Ollama chat identifiers are outside the administration API's tag syntax.
+            return false;
+        }
 
-        await foreach (var _ in client.GenerateAsync(request, linked.Token))
+        await using (administrator)
         {
-            // Enumerating the completion waits until Ollama has loaded the model.
+            try
+            {
+                var result = await administrator.LoadAsync(new OllamaLoadOptions(settings.ContextSize),
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (result.ObservationError == OdAiErrorKind.ModelIdentityMismatch)
+                    throw new OdAiException(OdAiErrorKind.ModelIdentityMismatch, "Ollama reported a different model after loading.");
+                return result.DesiredStateObserved == true;
+            }
+            catch (OdAiException error) when (error.Kind == OdAiErrorKind.CapabilityUnsupported)
+            {
+                return false;
+            }
         }
     }
 
-    private static bool IsSameModel(string? loadedModel, string selectedModel)
+    private static string CanonicalModelTag(string model)
     {
-        if (string.Equals(loadedModel, selectedModel, StringComparison.OrdinalIgnoreCase)) return true;
-        return string.Equals(AppendDefaultTag(loadedModel), AppendDefaultTag(selectedModel), StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string AppendDefaultTag(string? model) =>
-        string.IsNullOrWhiteSpace(model) || model.Contains(':', StringComparison.Ordinal) ? model ?? string.Empty : $"{model}:latest";
-
-    /// <summary>Lets the request cancellation token control inference deadlines instead of the HTTP default.</summary>
-    private HttpClient CreateInferenceTransport(string endpoint)
-    {
-        HttpClient client = createHttpClient?.Invoke() ?? new HttpClient();
-        client.BaseAddress = new Uri(endpoint);
-        client.Timeout = Timeout.InfiniteTimeSpan;
-        return client;
+        const string registry = "registry.ollama.ai/";
+        if (model.StartsWith(registry, StringComparison.OrdinalIgnoreCase))
+            model = model[registry.Length..];
+        if (model.StartsWith("library/", StringComparison.OrdinalIgnoreCase))
+            model = model["library/".Length..];
+        return model.LastIndexOf(':') > model.LastIndexOf('/') ? model : model + ":latest";
     }
 }

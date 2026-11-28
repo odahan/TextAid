@@ -74,6 +74,41 @@ public sealed class OpenAiCompatibleChatClientFactoryTests
         Assert.Equal(System.Net.HttpStatusCode.Unauthorized, error.StatusCode);
     }
 
+    [Fact]
+    public async Task CompatibleGenerationRunsThroughMafAndOdAi()
+    {
+        const string stream = """
+            data: {"id":"fixture","model":"compatible-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Translated."},"finish_reason":null}]}
+
+            data: {"id":"fixture","model":"compatible-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+            data: [DONE]
+
+            """ + "\n";
+        await using var provider = new LoopbackProvider(stream, "text/event-stream");
+        var vault = new MemorySecretVault();
+        vault.SetSecret("external-key", "fixture-key");
+        var factory = new OpenAiCompatibleChatClientFactory(vault);
+        var connection = CreateConnection(AuthenticationKind.ApiKey, "external-key") with
+        {
+            Endpoint = provider.Endpoint + "/v1"
+        };
+        var profile = CreateProfile();
+        var service = new MafTextTransformationService((_, token) => factory.CreateAsync(connection, profile, token),
+            isOllamaClient: false, maxOutputTokens: 128);
+
+        var result = await service.TransformAsync(new TextTransformationRequest("Example", "Translate.",
+            new TextTransformationSettings(connection.Endpoint, profile.Model, profile.Temperature, profile.Timeout, 8192,
+                ThinkingMode.Off)), CancellationToken.None);
+
+        Assert.Equal("Translated.", result);
+        var observed = Assert.Single(provider.Requests);
+        Assert.Equal("/v1/chat/completions", observed.Path);
+        Assert.Equal("Bearer fixture-key", observed.Authorization);
+        using var payload = System.Text.Json.JsonDocument.Parse(observed.Body);
+        Assert.Equal(128, payload.RootElement.GetProperty("max_tokens").GetInt32());
+    }
+
     private static ConnectionDefinition CreateConnection(AuthenticationKind authentication, string? reference) =>
         new("external", ConnectionCategory.External, "openai-compatible", "https://example.test/v1", true, authentication, reference);
 

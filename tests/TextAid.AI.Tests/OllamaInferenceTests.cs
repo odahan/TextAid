@@ -1,6 +1,5 @@
-using System.Net;
-using System.Text;
 using System.Text.Json;
+using OD.AI;
 using TextAid.AI;
 using TextAid.Core;
 
@@ -8,14 +7,18 @@ namespace TextAid.AI.Tests;
 
 public sealed class OllamaInferenceTests
 {
-    [Fact]
-    public async Task Inference_StreamsVisibleTextAndMetricsViaOdAi()
+    [Theory]
+    [InlineData(ConnectionCategory.ThisDeviceOnly)]
+    [InlineData(ConnectionCategory.OnPremises)]
+    public async Task Inference_StreamsVisibleTextAndMetricsViaOdAi(ConnectionCategory category)
     {
         await using var provider = new LoopbackProvider(StreamPayload, "application/x-ndjson", TimeSpan.FromMilliseconds(150));
         var factory = new OllamaChatClientFactory();
         InferenceDiagnostics? metrics = null;
         var previews = new List<string>();
-        var service = new MafTextTransformationService(factory.CreateLocalAsync, true, 128, value => metrics = value, previews.Add);
+        var service = new MafTextTransformationService(
+            (settings, token) => factory.CreateAsync(settings.Endpoint, settings.Model, settings.Timeout, category, token),
+            true, 128, value => metrics = value, previews.Add);
         var request = Request(TimeSpan.FromSeconds(5), provider.Endpoint);
 
         string result = await service.TransformAsync(request, CancellationToken.None);
@@ -60,56 +63,75 @@ public sealed class OllamaInferenceTests
     [Fact]
     public async Task Warmup_HonorsTheProfileDeadline()
     {
-        var handler = new StubHandler(async (_, token) =>
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
-            return StreamResponse();
-        });
-        var factory = new OllamaChatClientFactory(() => new HttpClient(handler));
+        await using var provider = new LoopbackProvider(
+            new LoopbackProvider.Reply("""{"models":[]}""", Delay: TimeSpan.FromSeconds(10)));
+        var factory = new OllamaChatClientFactory();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            factory.WarmupAsync(Request(TimeSpan.FromMilliseconds(100)).Settings, CancellationToken.None));
-        Assert.True(handler.Disposed);
+        var error = await Assert.ThrowsAsync<OdAiException>(() =>
+            factory.WarmupAsync(Request(TimeSpan.FromMilliseconds(250), provider.Endpoint).Settings, CancellationToken.None));
+
+        Assert.Equal(OdAiErrorKind.Timeout, error.Kind);
     }
 
     [Fact]
     public async Task Warmup_UsesTheProfileContextWithoutOverridingServerRetention()
     {
-        var handler = new StubHandler(async (request, token) =>
-        {
-            using JsonDocument json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
-            Assert.False(json.RootElement.TryGetProperty("keep_alive", out var keepAlive) && keepAlive.ValueKind != JsonValueKind.Null);
-            Assert.Equal(string.Empty, json.RootElement.GetProperty("prompt").GetString());
-            Assert.Equal(16384, json.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{\"model\":\"test-model\",\"response\":\"\",\"done\":true}\n", Encoding.UTF8, "application/x-ndjson")
-            };
-        });
-        var factory = new OllamaChatClientFactory(() => new HttpClient(handler));
-        await factory.WarmupAsync(Request(TimeSpan.FromSeconds(5)).Settings with { ContextSize = 16384 }, CancellationToken.None);
+        await using var provider = new LoopbackProvider(
+            new LoopbackProvider.Reply(Installed),
+            new LoopbackProvider.Reply("""{"models":[]}"""),
+            new LoopbackProvider.Reply("""{"capabilities":["completion"]}"""),
+            new LoopbackProvider.Reply("""{"model":"test-model:latest","response":"","done":true,"done_reason":"load"}"""),
+            new LoopbackProvider.Reply(Installed),
+            new LoopbackProvider.Reply(Resident));
+        var factory = new OllamaChatClientFactory();
+        var settings = Request(TimeSpan.FromSeconds(5), provider.Endpoint).Settings with { ContextSize = 16384 };
+
+        Assert.True(await factory.WarmupAsync(settings, CancellationToken.None));
+
+        Assert.Equal(new[] { "/api/tags", "/api/ps", "/api/show", "/api/generate", "/api/tags", "/api/ps" },
+            provider.Requests.Select(request => request.Path));
+        using var json = JsonDocument.Parse(provider.Requests.Single(request => request.Path == "/api/generate").Body);
+        Assert.Equal("test-model:latest", json.RootElement.GetProperty("model").GetString());
+        Assert.False(json.RootElement.TryGetProperty("keep_alive", out var keepAlive) && keepAlive.ValueKind != JsonValueKind.Null);
+        Assert.Equal(string.Empty, json.RootElement.GetProperty("prompt").GetString());
+        Assert.Equal(16384, json.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
     }
 
     [Fact]
     public async Task ModelState_ReportsMemoryContextAndRetentionAndAcceptsTheDefaultTag()
     {
-        var handler = new StubHandler((request, _) =>
-        {
-            Assert.Equal("/api/ps", request.RequestUri!.AbsolutePath);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("""
-                    {"models":[{"name":"test-model:latest","size":2000,"size_vram":1500,"context_length":16384,"expires_at":"2099-01-01T00:00:00Z"}]}
-                    """)
-            });
-        });
-        var factory = new OllamaChatClientFactory(() => new HttpClient(handler));
-        OllamaModelState? state = await factory.GetModelStateAsync(Request(TimeSpan.FromSeconds(5)).Settings, CancellationToken.None);
+        await using var provider = new LoopbackProvider(
+            new LoopbackProvider.Reply(Installed), new LoopbackProvider.Reply(Resident));
+        var factory = new OllamaChatClientFactory();
+
+        OllamaModelState? state = await factory.GetModelStateAsync(
+            Request(TimeSpan.FromSeconds(5), provider.Endpoint).Settings, CancellationToken.None);
+
         Assert.NotNull(state);
         Assert.Equal(16384L, state.ContextSize);
         Assert.Equal(75d, state.GpuMemoryPercent);
         Assert.Equal(2099, state.ExpiresAt!.Value.Year);
     }
+
+    [Fact]
+    public async Task ModelIdentifiersOutsideAdministrationSyntaxCanStillUseOdAiChat()
+    {
+        await using var provider = new LoopbackProvider(StreamPayload, "application/x-ndjson");
+        var factory = new OllamaChatClientFactory();
+        var request = Request(TimeSpan.FromSeconds(5), provider.Endpoint);
+        request = request with { Settings = request.Settings with { Model = "hf.co/fixture/test-model:latest" } };
+
+        Assert.False(await factory.WarmupAsync(request.Settings, CancellationToken.None));
+        Assert.Empty(provider.Requests);
+        Assert.Equal("Hello world", await new MafTextTransformationService(factory.CreateLocalAsync)
+            .TransformAsync(request, CancellationToken.None));
+        Assert.Equal("/api/chat", Assert.Single(provider.Requests).Path);
+    }
+
+    private const string Installed = """{"models":[{"name":"test-model:latest"}]}""";
+    private const string Resident = """
+        {"models":[{"name":"test-model:latest","size":2000,"size_vram":1500,"context_length":16384,"expires_at":"2099-01-01T00:00:00Z"}]}
+        """;
 
     [Fact]
     public async Task Inference_SendsTheActionContextAndThinkingOverride()
@@ -135,24 +157,4 @@ public sealed class OllamaInferenceTests
             {"model":"test-model","created_at":"2026-10-06T12:00:00Z","message":{"role":"assistant","content":" world"},"done":false}
             {"model":"test-model","created_at":"2026-10-06T12:00:00Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","total_duration":100000000,"load_duration":20000000,"prompt_eval_duration":30000000,"eval_duration":40000000,"prompt_eval_count":10,"eval_count":2}
             """ + "\n";
-
-
-    private static HttpResponseMessage StreamResponse() => new(HttpStatusCode.OK)
-    {
-        Content = new StringContent(StreamPayload, Encoding.UTF8, "application/x-ndjson")
-    };
-
-    private sealed class StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
-    {
-        public bool Disposed { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            respond(request, cancellationToken);
-
-        protected override void Dispose(bool disposing)
-        {
-            Disposed = true;
-            base.Dispose(disposing);
-        }
-    }
 }

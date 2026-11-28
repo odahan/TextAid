@@ -139,7 +139,8 @@ public partial class App : Application
                     async (settings, token) =>
                     {
                         OllamaModelState? state = await ollamaChatClientFactory.GetModelStateAsync(settings, token);
-                        if (state is null) await ollamaChatClientFactory.WarmupAsync(settings, token);
+                        if (state is null && !await ollamaChatClientFactory.WarmupAsync(settings, token))
+                            debugLog.Write("startup-local-model-warmup-unconfirmed");
                         if (debugLog.Path is not null) await LogModelStateAsync(settings, token);
                     },
                     eventName => debugLog.Write(eventName));
