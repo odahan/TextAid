@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
-using OllamaSharp.Models.Chat;
+using OD.AI;
 
 namespace TextAid.AI;
 
@@ -23,7 +23,7 @@ internal sealed class DiagnosticChatClient(IChatClient innerClient) : Delegating
 {
     private readonly Stopwatch watch = Stopwatch.StartNew();
     private double? firstResponse;
-    private ChatDoneResponseStream? done;
+    private OllamaGenerationMetrics? generationMetrics;
 
     /// <inheritdoc />
     public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -33,7 +33,7 @@ internal sealed class DiagnosticChatClient(IChatClient innerClient) : Delegating
         await foreach (ChatResponseUpdate update in base.GetStreamingResponseAsync(messages, options, cancellationToken).ConfigureAwait(false))
         {
             firstResponse ??= watch.Elapsed.TotalMilliseconds;
-            if (update.RawRepresentation is ChatDoneResponseStream completion) done = completion;
+            generationMetrics ??= OllamaGenerationMetrics.From(update);
             yield return update;
         }
     }
@@ -41,7 +41,7 @@ internal sealed class DiagnosticChatClient(IChatClient innerClient) : Delegating
     /// <summary>Returns observed durations; absent server metrics remain unknown after an interrupted request.</summary>
     public InferenceDiagnostics Snapshot(bool completed, bool cancelled) => new(
         watch.Elapsed.TotalMilliseconds, firstResponse,
-        done?.TotalDuration / 1_000_000d, done?.LoadDuration / 1_000_000d,
-        done?.PromptEvalDuration / 1_000_000d, done?.EvalDuration / 1_000_000d,
-        done?.PromptEvalCount, done?.EvalCount, completed, cancelled);
+        generationMetrics?.TotalDuration?.TotalMilliseconds, generationMetrics?.LoadDuration?.TotalMilliseconds,
+        generationMetrics?.PromptEvaluationDuration?.TotalMilliseconds, generationMetrics?.GenerationDuration?.TotalMilliseconds,
+        generationMetrics?.InputTokens, generationMetrics?.OutputTokens, completed, cancelled);
 }

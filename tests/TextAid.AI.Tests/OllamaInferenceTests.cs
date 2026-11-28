@@ -73,25 +73,29 @@ public sealed class OllamaInferenceTests
         Assert.Equal(OdAiErrorKind.Timeout, error.Kind);
     }
 
-    [Fact]
-    public async Task Warmup_UsesTheProfileContextWithoutOverridingServerRetention()
+    [Theory]
+    [InlineData("test-model", "test-model:latest")]
+    [InlineData("huggingface.co/fixture/test-model:Q4_K_M", "hf.co/fixture/test-model:Q4_K_M")]
+    public async Task Warmup_UsesTheProfileContextWithoutOverridingServerRetention(string configured, string identifier)
     {
+        string installed = Installed.Replace("test-model:latest", identifier, StringComparison.Ordinal);
+        string resident = Resident.Replace("test-model:latest", identifier, StringComparison.Ordinal);
         await using var provider = new LoopbackProvider(
-            new LoopbackProvider.Reply(Installed),
+            new LoopbackProvider.Reply(installed),
             new LoopbackProvider.Reply("""{"models":[]}"""),
             new LoopbackProvider.Reply("""{"capabilities":["completion"]}"""),
-            new LoopbackProvider.Reply("""{"model":"test-model:latest","response":"","done":true,"done_reason":"load"}"""),
-            new LoopbackProvider.Reply(Installed),
-            new LoopbackProvider.Reply(Resident));
+            new LoopbackProvider.Reply($$"""{"model":"{{identifier}}","response":"","done":true,"done_reason":"load"}"""),
+            new LoopbackProvider.Reply(installed),
+            new LoopbackProvider.Reply(resident));
         var factory = new OllamaChatClientFactory();
-        var settings = Request(TimeSpan.FromSeconds(5), provider.Endpoint).Settings with { ContextSize = 16384 };
+        var settings = Request(TimeSpan.FromSeconds(5), provider.Endpoint).Settings with { Model = configured, ContextSize = 16384 };
 
         Assert.True(await factory.WarmupAsync(settings, CancellationToken.None));
 
         Assert.Equal(new[] { "/api/tags", "/api/ps", "/api/show", "/api/generate", "/api/tags", "/api/ps" },
             provider.Requests.Select(request => request.Path));
         using var json = JsonDocument.Parse(provider.Requests.Single(request => request.Path == "/api/generate").Body);
-        Assert.Equal("test-model:latest", json.RootElement.GetProperty("model").GetString());
+        Assert.Equal(identifier, json.RootElement.GetProperty("model").GetString());
         Assert.False(json.RootElement.TryGetProperty("keep_alive", out var keepAlive) && keepAlive.ValueKind != JsonValueKind.Null);
         Assert.Equal(string.Empty, json.RootElement.GetProperty("prompt").GetString());
         Assert.Equal(16384, json.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
@@ -119,7 +123,7 @@ public sealed class OllamaInferenceTests
         await using var provider = new LoopbackProvider(StreamPayload, "application/x-ndjson");
         var factory = new OllamaChatClientFactory();
         var request = Request(TimeSpan.FromSeconds(5), provider.Endpoint);
-        request = request with { Settings = request.Settings with { Model = "hf.co/fixture/test-model:latest" } };
+        request = request with { Settings = request.Settings with { Model = "registry.example.test/fixture/test-model:latest" } };
 
         Assert.False(await factory.WarmupAsync(request.Settings, CancellationToken.None));
         Assert.Empty(provider.Requests);

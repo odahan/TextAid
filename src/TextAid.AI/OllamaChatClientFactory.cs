@@ -123,6 +123,9 @@ public sealed class OllamaChatClientFactory
     private static string CanonicalModelTag(string model)
     {
         const string registry = "registry.ollama.ai/";
+        const string huggingFace = "huggingface.co/";
+        if (model.StartsWith(huggingFace, StringComparison.OrdinalIgnoreCase))
+            model = "hf.co/" + model[huggingFace.Length..];
         if (model.StartsWith(registry, StringComparison.OrdinalIgnoreCase))
             model = model[registry.Length..];
         if (model.StartsWith("library/", StringComparison.OrdinalIgnoreCase))
