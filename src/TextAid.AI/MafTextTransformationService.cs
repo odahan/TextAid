@@ -1,33 +1,29 @@
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
-using OllamaSharp;
-using OllamaSharp.Models;
+using OD.AI;
 using TextAid.Core;
 
 namespace TextAid.AI;
 
 /// <summary>Runs one complete text transformation through Microsoft Agent Framework and IChatClient.</summary>
-public sealed class MafTextTransformationService(Func<TextTransformationSettings, IChatClient> createChatClient)
-    : ITextTransformationService
+public sealed class MafTextTransformationService(
+    Func<TextTransformationSettings, CancellationToken, Task<IChatClient>> createChatClient,
+    bool isOllamaClient = true, int? maxOutputTokens = null, Action<InferenceDiagnostics>? reportDiagnostics = null,
+    Action<string>? reportPreview = null, bool honorConfiguredTimeout = false) : ITextTransformationService
 {
     private static readonly TimeSpan MinimumExternalTimeout = TimeSpan.FromMinutes(10);
-    private readonly bool isOllamaClient = true;
-    private readonly int? maxOutputTokens;
-    private readonly Action<InferenceDiagnostics>? reportDiagnostics;
-    private readonly Action<string>? reportPreview;
-    private readonly bool honorConfiguredTimeout;
 
-    /// <summary>Creates the service for a provider whose MAF options are not Ollama-specific.</summary>
-    public MafTextTransformationService(Func<TextTransformationSettings, IChatClient> createChatClient, bool isOllamaClient, int? maxOutputTokens = null,
-        Action<InferenceDiagnostics>? reportDiagnostics = null, Action<string>? reportPreview = null, bool honorConfiguredTimeout = false)
-        : this(createChatClient)
-    {
-        this.isOllamaClient = isOllamaClient;
-        this.maxOutputTokens = maxOutputTokens;
-        this.reportDiagnostics = reportDiagnostics;
-        this.reportPreview = reportPreview;
-        this.honorConfiguredTimeout = honorConfiguredTimeout;
-    }
+    /// <summary>Adapts synchronous client factories to the same transformation pipeline.</summary>
+    public MafTextTransformationService(Func<TextTransformationSettings, IChatClient> createChatClient,
+        bool isOllamaClient = true, int? maxOutputTokens = null, Action<InferenceDiagnostics>? reportDiagnostics = null,
+        Action<string>? reportPreview = null, bool honorConfiguredTimeout = false)
+        : this((settings, _) => Task.FromResult(createChatClient(settings)), isOllamaClient, maxOutputTokens,
+            reportDiagnostics, reportPreview, honorConfiguredTimeout) { }
+
+    /// <summary>Preserves the external connection's minimum deadline.</summary>
+    internal static TimeSpan GetExternalTimeout(TimeSpan timeout) =>
+        timeout < MinimumExternalTimeout ? MinimumExternalTimeout : timeout;
+
     /// <inheritdoc />
     public async Task<string> TransformAsync(TextTransformationRequest request, CancellationToken cancellationToken)
     {
@@ -39,12 +35,10 @@ public sealed class MafTextTransformationService(Func<TextTransformationSettings
 
         TimeSpan effectiveTimeout = isOllamaClient || honorConfiguredTimeout
             ? request.Settings.Timeout
-            : request.Settings.Timeout < MinimumExternalTimeout
-                ? MinimumExternalTimeout
-                : request.Settings.Timeout;
+            : GetExternalTimeout(request.Settings.Timeout);
         using var timeoutSource = new CancellationTokenSource(effectiveTimeout);
         using var linkedSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
-        using var chatClient = new DiagnosticChatClient(createChatClient(request.Settings));
+        using var chatClient = new DiagnosticChatClient(await createChatClient(request.Settings, linkedSource.Token).ConfigureAwait(false));
 
         var chatOptions = new ChatOptions { Instructions = request.Instruction };
         if (isOllamaClient)
@@ -54,14 +48,14 @@ public sealed class MafTextTransformationService(Func<TextTransformationSettings
                 : Math.Max(1024, request.Settings.ContextSize / 2);
             chatOptions.MaxOutputTokens = outputBudget;
             chatOptions.Temperature = request.Settings.Temperature;
-            chatOptions.Reasoning = new ReasoningOptions
-            {
-                Effort = ToReasoningEffort(request.Settings.Thinking),
-                Output = ReasoningOutput.None
-            };
             chatOptions.ToolMode = ChatToolMode.None;
-            chatOptions.AddOllamaOption(OllamaOption.NumCtx, request.Settings.ContextSize);
-            chatOptions.AddOllamaOption(OllamaOption.MaxOutputTokens, outputBudget);
+            chatOptions.AdditionalProperties = new()
+            {
+                ["ollama.num_ctx"] = request.Settings.ContextSize,
+                ["ollama.think"] = request.Settings.Thinking == ThinkingMode.Off
+                    ? false
+                    : request.Settings.Thinking.ToString().ToLowerInvariant()
+            };
         }
         else if (maxOutputTokens is > 0) chatOptions.MaxOutputTokens = maxOutputTokens;
         var agent = new ChatClientAgent(
@@ -83,7 +77,7 @@ public sealed class MafTextTransformationService(Func<TextTransformationSettings
             completed = true;
             return result;
         }
-        catch (OperationCanceledException)
+        catch (Exception exception) when (exception is OperationCanceledException or OdAiException { Kind: OdAiErrorKind.Timeout })
         {
             cancelled = true;
             throw;
@@ -115,14 +109,4 @@ public sealed class MafTextTransformationService(Func<TextTransformationSettings
             yield return update;
         }
     }
-
-    /// <summary>Maps the TextAid thinking choice to the provider-neutral MAF reasoning option.</summary>
-    private static ReasoningEffort ToReasoningEffort(ThinkingMode thinking) => thinking switch
-    {
-        ThinkingMode.Off => ReasoningEffort.None,
-        ThinkingMode.Low => ReasoningEffort.Low,
-        ThinkingMode.Medium => ReasoningEffort.Medium,
-        ThinkingMode.High => ReasoningEffort.High,
-        _ => ReasoningEffort.None
-    };
 }

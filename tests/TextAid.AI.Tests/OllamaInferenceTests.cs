@@ -9,29 +9,25 @@ namespace TextAid.AI.Tests;
 public sealed class OllamaInferenceTests
 {
     [Fact]
-    public async Task Inference_StreamsVisibleTextAndMetricsWithoutTheTransportDeadline()
+    public async Task Inference_StreamsVisibleTextAndMetricsViaOdAi()
     {
-        var handler = new StubHandler(async (request, token) =>
-        {
-            using JsonDocument json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
-            Assert.True(json.RootElement.GetProperty("stream").GetBoolean());
-            Assert.False(json.RootElement.GetProperty("think").GetBoolean());
-            Assert.Equal(128, json.RootElement.GetProperty("options").GetProperty("num_predict").GetInt32());
-            await Task.Delay(150, token);
-            return StreamResponse();
-        });
-        HttpClient? transport = null;
-        var factory = new OllamaChatClientFactory(() => transport = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(25) });
+        await using var provider = new LoopbackProvider(StreamPayload, "application/x-ndjson", TimeSpan.FromMilliseconds(150));
+        var factory = new OllamaChatClientFactory();
         InferenceDiagnostics? metrics = null;
         var previews = new List<string>();
-        var service = new MafTextTransformationService(factory.Create, true, 128, value => metrics = value, previews.Add);
+        var service = new MafTextTransformationService(factory.CreateLocalAsync, true, 128, value => metrics = value, previews.Add);
+        var request = Request(TimeSpan.FromSeconds(5), provider.Endpoint);
 
-        string result = await service.TransformAsync(Request(TimeSpan.FromSeconds(5)), CancellationToken.None);
+        string result = await service.TransformAsync(request, CancellationToken.None);
 
+        var observed = await provider.Request.Task;
+        Assert.Equal("/api/chat", observed.Path);
+        using JsonDocument json = JsonDocument.Parse(observed.Body);
+        Assert.True(json.RootElement.GetProperty("stream").GetBoolean());
+        Assert.False(json.RootElement.GetProperty("think").GetBoolean());
+        Assert.Equal(128, json.RootElement.GetProperty("options").GetProperty("num_predict").GetInt32());
         Assert.Equal("Hello world", result);
         Assert.Contains("Hello", previews);
-        Assert.Equal(Timeout.InfiniteTimeSpan, transport!.Timeout);
-        Assert.True(handler.Disposed);
         Assert.NotNull(metrics);
         Assert.True(metrics.Completed);
         Assert.False(metrics.Cancelled);
@@ -47,23 +43,18 @@ public sealed class OllamaInferenceTests
     [Fact]
     public async Task Inference_StillHonorsTheProfileDeadlineAndReportsAnIncompleteRequest()
     {
-        var handler = new StubHandler(async (_, token) =>
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
-            return StreamResponse();
-        });
-        var factory = new OllamaChatClientFactory(() => new HttpClient(handler));
+        await using var provider = new LoopbackProvider(StreamPayload, "application/x-ndjson", TimeSpan.FromSeconds(10));
+        var factory = new OllamaChatClientFactory();
         InferenceDiagnostics? metrics = null;
-        var service = new MafTextTransformationService(factory.Create, true, reportDiagnostics: value => metrics = value);
+        var service = new MafTextTransformationService(factory.CreateLocalAsync, true, reportDiagnostics: value => metrics = value);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            service.TransformAsync(Request(TimeSpan.FromMilliseconds(100)), CancellationToken.None));
+            service.TransformAsync(Request(TimeSpan.FromSeconds(1), provider.Endpoint), CancellationToken.None));
 
         Assert.NotNull(metrics);
         Assert.False(metrics.Completed);
         Assert.True(metrics.Cancelled);
         Assert.Null(metrics.TotalMilliseconds);
-        Assert.True(handler.Disposed);
     }
 
     [Fact]
@@ -123,31 +114,32 @@ public sealed class OllamaInferenceTests
     [Fact]
     public async Task Inference_SendsTheActionContextAndThinkingOverride()
     {
-        var handler = new StubHandler(async (request, token) =>
-        {
-            using JsonDocument json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
-            Assert.Equal("low", json.RootElement.GetProperty("think").GetString());
-            Assert.Equal(16384, json.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
-            return StreamResponse();
-        });
-        var factory = new OllamaChatClientFactory(() => new HttpClient(handler));
+        await using var provider = new LoopbackProvider(StreamPayload, "application/x-ndjson");
+        var factory = new OllamaChatClientFactory();
         var action = new ActionDefinition("custom", null, true, "Process {{text}}", "local-default", null, "Unchanged", false,
             Thinking: ThinkingMode.Low, ContextSizeOverride: 16384);
-        var request = Request(TimeSpan.FromSeconds(5));
-        await new MafTextTransformationService(factory.Create).TransformAsync(
+        var request = Request(TimeSpan.FromSeconds(5), provider.Endpoint);
+        await new MafTextTransformationService(factory.CreateLocalAsync).TransformAsync(
             request with { Settings = action.ApplyInferenceSettings(request.Settings) }, CancellationToken.None);
+
+        using JsonDocument json = JsonDocument.Parse((await provider.Request.Task).Body);
+        Assert.Equal("low", json.RootElement.GetProperty("think").GetString());
+        Assert.Equal(16384, json.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
     }
 
-    private static TextTransformationRequest Request(TimeSpan timeout) => new("Bonjour", "Translate into English.",
-        new TextTransformationSettings("http://localhost:11434", "test-model", 0, timeout, 8192, ThinkingMode.Off));
+    private static TextTransformationRequest Request(TimeSpan timeout, string endpoint = "http://localhost:11434") => new("Bonjour", "Translate into English.",
+        new TextTransformationSettings(endpoint, "test-model", 0, timeout, 8192, ThinkingMode.Off));
 
-    private static HttpResponseMessage StreamResponse() => new(HttpStatusCode.OK)
-    {
-        Content = new StringContent("""
+    private const string StreamPayload = """
             {"model":"test-model","created_at":"2026-10-06T12:00:00Z","message":{"role":"assistant","content":"Hello"},"done":false}
             {"model":"test-model","created_at":"2026-10-06T12:00:00Z","message":{"role":"assistant","content":" world"},"done":false}
             {"model":"test-model","created_at":"2026-10-06T12:00:00Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","total_duration":100000000,"load_duration":20000000,"prompt_eval_duration":30000000,"eval_duration":40000000,"prompt_eval_count":10,"eval_count":2}
-            """ + "\n", Encoding.UTF8, "application/x-ndjson")
+            """ + "\n";
+
+
+    private static HttpResponseMessage StreamResponse() => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(StreamPayload, Encoding.UTF8, "application/x-ndjson")
     };
 
     private sealed class StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler

@@ -136,7 +136,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 throw new OpenAiAccountException("OpenAiChooseModel");
             var connection = new ConnectionDefinition("openai-account", ConnectionCategory.External, "openai-account", UserConfiguration.DefaultExternalEndpoint, true, AuthenticationKind.OpenAiAccount, "openai-account-session");
             var profile = new ModelProfile("openai-account-default", connection.Id, OpenAiAccountModel, 0.2f, TimeSpan.FromMinutes(2), new Dictionary<string, object?>());
-            var service = new MafTextTransformationService(_ => new AiClientFactory().Create(connection, profile), false, honorConfiguredTimeout: true);
+            var service = new MafTextTransformationService((_, token) => aiClientFactory.CreateAsync(connection, profile, token), false, honorConfiguredTimeout: true);
             await service.TransformAsync(new TextTransformationRequest("Hello.", "Return a short greeting.", new TextTransformationSettings(connection.Endpoint, profile.Model, profile.Temperature, profile.Timeout, 8192, ThinkingMode.Off)), accountCancellation.Token);
             OpenAiAccountStatus = UiStrings.Get("OpenAiTestSucceeded");
         }
@@ -243,7 +243,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         ConnectionState = ConnectionTestState.Testing;
         try
         {
-            IReadOnlyList<string> models = await chatClientFactory.GetLocalModelNamesAsync(Endpoint.Trim(), CancellationToken.None);
+            IReadOnlyList<string> models = await chatClientFactory.GetLocalModelNamesAsync(Endpoint.Trim(), ConnectionCategory.ThisDeviceOnly, CancellationToken.None);
             PopulateLocalModels(SelectedModel, models);
             ConnectionState = ConnectionTestState.Ready;
             Status = models.Count == 0 ? UiStrings.Get("NoLocalModelsMessage") : UiStrings.Get("ChooseLocalModelMessage");
@@ -266,7 +266,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (string.IsNullOrWhiteSpace(NetworkEndpoint))
                 throw new InvalidOperationException("Enter the Ollama server address first.");
 
-            IReadOnlyList<string> models = await chatClientFactory.GetLocalModelNamesAsync(NetworkEndpoint.Trim(), CancellationToken.None);
+            IReadOnlyList<string> models = await chatClientFactory.GetLocalModelNamesAsync(NetworkEndpoint.Trim(), ConnectionCategory.OnPremises, CancellationToken.None);
             PopulateNetworkModels(NetworkModel, models);
             NetworkConnectionState = ConnectionTestState.Ready;
             Status = models.Count == 0 ? UiStrings.Get("NoNetworkModelsMessage") : UiStrings.Get("ChooseNetworkModelMessage");
@@ -287,7 +287,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         Status = UiStrings.Get("TestingNetworkOllamaMessage");
         try
         {
-            bool isRunning = await chatClientFactory.TestConnectionAsync(NetworkEndpoint.Trim(), CancellationToken.None);
+            bool isRunning = await chatClientFactory.TestConnectionAsync(NetworkEndpoint.Trim(), ConnectionCategory.OnPremises, CancellationToken.None);
             NetworkConnectionState = isRunning ? ConnectionTestState.Ready : ConnectionTestState.Failed;
             Status = isRunning ? UiStrings.Get("NetworkOllamaAvailableMessage") : UiStrings.Get("NetworkOllamaRejectedMessage");
         }
@@ -400,7 +400,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         Status = UiStrings.Get("TestingOllamaMessage");
         try
         {
-            bool isRunning = await chatClientFactory.TestConnectionAsync(Endpoint.Trim(), CancellationToken.None);
+            bool isRunning = await chatClientFactory.TestConnectionAsync(Endpoint.Trim(), ConnectionCategory.ThisDeviceOnly, CancellationToken.None);
             ConnectionState = isRunning ? ConnectionTestState.Ready : ConnectionTestState.Failed;
             Status = isRunning ? UiStrings.Get("OllamaAvailableMessage") : UiStrings.Get("OllamaConnectionRejectedMessage");
         }
@@ -507,7 +507,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             var settings = new TextTransformationSettings(connection.Endpoint, profile.Model, profile.Temperature, profile.Timeout, contextSize, ThinkingMode.Off);
             const string instruction = "Translate every JSON string value into the requested UI language. Preserve every JSON key and every placeholder such as {name} exactly. Return one JSON object only, with no Markdown or commentary.";
             var service = new MafTextTransformationService(
-                _ => aiClientFactory.Create(connection, profile),
+                (_, token) => aiClientFactory.CreateAsync(connection, profile, token),
                 connection.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase),
                 maxOutputTokens: connection.Provider == "openai-account" ? null : 16_384,
                 honorConfiguredTimeout: connection.Provider == "openai-account");

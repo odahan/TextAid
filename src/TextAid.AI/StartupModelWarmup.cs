@@ -1,3 +1,4 @@
+using OD.AI;
 using TextAid.Core;
 
 namespace TextAid.AI;
@@ -25,7 +26,7 @@ public sealed class StartupModelWarmup(
             {
                 probe.CancelAfter(TimeSpan.FromSeconds(5));
                 try { available = await isAvailable(settings, probe.Token).ConfigureAwait(false); }
-                catch (HttpRequestException) { available = false; }
+                catch (Exception error) when (error is HttpRequestException or OdAiException { Kind: OdAiErrorKind.Transport or OdAiErrorKind.Timeout }) { available = false; }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { available = false; }
             }
             if (!available)

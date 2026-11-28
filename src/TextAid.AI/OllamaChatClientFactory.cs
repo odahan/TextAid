@@ -1,39 +1,70 @@
 using Microsoft.Extensions.AI;
+using OD.AI;
 using OllamaSharp;
 using TextAid.Core;
 
 namespace TextAid.AI;
 
-/// <summary>Creates the application's only local-provider client boundary through OllamaSharp.</summary>
+/// <summary>Adapts TextAid's Ollama connections and model administration.</summary>
 public sealed class OllamaChatClientFactory(Func<HttpClient>? createHttpClient = null)
 {
-    /// <summary>Creates an IChatClient for the configured local endpoint and model.</summary>
-    public IChatClient Create(TextTransformationSettings settings)
+    /// <summary>Acquires a client for the saved this-device connection.</summary>
+    public Task<IChatClient> CreateLocalAsync(TextTransformationSettings settings, CancellationToken cancellationToken) =>
+        CreateAsync(settings.Endpoint, settings.Model, settings.Timeout, ConnectionCategory.ThisDeviceOnly, cancellationToken);
+
+    /// <summary>Acquires a client without querying the selected Ollama server.</summary>
+    public async Task<IChatClient> CreateAsync(string endpoint, string model, TimeSpan timeout,
+        ConnectionCategory category, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(settings);
-        HttpClient httpClient = CreateInferenceTransport(settings.Endpoint);
-        return new OwnedChatClient(new OllamaApiClient(httpClient, settings.Model), httpClient);
+        ChatTarget target = CreateTarget(endpoint, model, timeout, category);
+        await using var context = await OpenContextAsync(category, cancellationToken).ConfigureAwait(false);
+        return await context.CreateChatClientAsync(target, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Retrieves model names installed at the configured local Ollama endpoint.</summary>
-    public async Task<IReadOnlyList<string>> GetLocalModelNamesAsync(string endpoint, CancellationToken cancellationToken)
+    /// <summary>Retrieves installed model names without generating text.</summary>
+    public async Task<IReadOnlyList<string>> GetLocalModelNamesAsync(string endpoint, ConnectionCategory category,
+        CancellationToken cancellationToken)
     {
-        using var client = new OllamaApiClient(endpoint, string.Empty);
-        IEnumerable<OllamaSharp.Models.Model> models = await client.ListLocalModelsAsync(cancellationToken);
-        return models
-            .Select(model => model.Name ?? model.ModelName)
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Order(StringComparer.OrdinalIgnoreCase)
-            .ToArray()!;
+        ChatTarget target = CreateTarget(endpoint, "discovery", TimeSpan.FromSeconds(100), category);
+        await using var context = await OpenContextAsync(category, cancellationToken).ConfigureAwait(false);
+        var models = await context.DiscoverModelsAsync(target, cancellationToken).ConfigureAwait(false);
+        return models.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     /// <summary>Checks whether the configured Ollama server is responding.</summary>
-    public async Task<bool> TestConnectionAsync(string endpoint, CancellationToken cancellationToken)
+    public async Task<bool> TestConnectionAsync(string endpoint, ConnectionCategory category, CancellationToken cancellationToken)
     {
-        using var client = new OllamaApiClient(endpoint, string.Empty);
-        return await client.IsRunningAsync(cancellationToken);
+        ChatTarget target = CreateTarget(endpoint, "discovery", TimeSpan.FromSeconds(100), category);
+        await using var context = await OpenContextAsync(category, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await context.TestConnectionAsync(target, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OdAiException error) when (error.StatusCode is not null)
+        {
+            return false;
+        }
     }
+
+    /// <summary>Validates the TextAid deployment boundary before OD.AI can initiate network traffic.</summary>
+    private static ChatTarget CreateTarget(string endpoint, string model, TimeSpan timeout, ConnectionCategory category)
+    {
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? address) || address.Scheme is not ("http" or "https"))
+            throw new InvalidOperationException("The Ollama endpoint is invalid.");
+        if (category == ConnectionCategory.ThisDeviceOnly && !UserConfiguration.IsLoopbackHost(address.Host))
+            throw new InvalidOperationException("This device only requires a loopback Ollama endpoint.");
+        if (category == ConnectionCategory.External)
+            throw new InvalidOperationException("The Ollama connection must be local or On-premises.");
+        return new ChatTarget(ChatProvider.Ollama, model) { Endpoint = address, RequestTimeout = timeout };
+    }
+
+    /// <summary>Enables private HTTP only for a connection explicitly configured as On-premises.</summary>
+    private static Task<OdAiContext> OpenContextAsync(ConnectionCategory category, CancellationToken cancellationToken) =>
+        OdAi.OpenAsync(new OdAiOptions
+        {
+            AllowPrivateHttp = category == ConnectionCategory.OnPremises,
+            AllowPrivateHttpHostNames = category == ConnectionCategory.OnPremises
+        }, cancellationToken);
 
     /// <summary>Determines whether the selected model is currently held in the Ollama server's memory.</summary>
     public async Task<bool> IsModelLoadedAsync(TextTransformationSettings settings, CancellationToken cancellationToken)
@@ -94,16 +125,5 @@ public sealed class OllamaChatClientFactory(Func<HttpClient>? createHttpClient =
         client.BaseAddress = new Uri(endpoint);
         client.Timeout = Timeout.InfiniteTimeSpan;
         return client;
-    }
-
-    /// <summary>Disposes the supplied HTTP transport together with its provider client.</summary>
-    private sealed class OwnedChatClient(IChatClient innerClient, HttpClient httpClient) : DelegatingChatClient(innerClient)
-    {
-        /// <inheritdoc />
-        protected override void Dispose(bool disposing)
-        {
-            try { base.Dispose(disposing); }
-            finally { if (disposing) httpClient.Dispose(); }
-        }
     }
 }

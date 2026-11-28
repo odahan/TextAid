@@ -264,7 +264,7 @@ public sealed class OpenAiAccountTests
     {
         var connection = new ConnectionDefinition("account", ConnectionCategory.External, "openai-account", "https://example.com/v1", true, AuthenticationKind.OpenAiAccount, "session");
         var profile = new ModelProfile("account", "account", "offered", 0.2f, TimeSpan.FromMinutes(1), new Dictionary<string, object?>());
-        Assert.Throws<OpenAiAccountException>(() => new AiClientFactory().Create(connection, profile));
+        Assert.Throws<OpenAiAccountException>(() => { _ = new AiClientFactory().CreateAsync(connection, profile, CancellationToken.None); });
     }
 
     [Fact]
@@ -280,11 +280,11 @@ public sealed class OpenAiAccountTests
     }
 
     [Fact]
-    public void GenericFactory_RejectsAccountSessionReferenceBeforeNetwork()
+    public async Task GenericFactory_RejectsAccountSessionReferenceBeforeNetwork()
     {
         var connection = new ConnectionDefinition("key", ConnectionCategory.External, "openai-compatible", "https://example.com/v1", true, AuthenticationKind.ApiKey, "openai-account-session");
         var profile = new ModelProfile("key", "key", "model", 0.2f, TimeSpan.FromMinutes(1), new Dictionary<string, object?>());
-        Assert.Throws<InvalidOperationException>(() => new OpenAiCompatibleChatClientFactory(new MemoryVault { Value = Saved() }).Create(connection, profile));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new OpenAiCompatibleChatClientFactory(new MemoryVault { Value = Saved() }).CreateAsync(connection, profile, CancellationToken.None));
     }
 
     [Fact]

@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using TextAid.Core;
+using OD.AI;
 using TextAid.AI;
 using TextAid.Platform.Windows;
 using TextAid.App.Views;
@@ -26,7 +27,6 @@ public partial class App : Application
     private TranslationReviewWindow? translationReviewWindow;
     private Mutex? instanceMutex;
     private ResultActions resultActions = null!;
-    private readonly ITextTransformationService transformationService = new MafTextTransformationService(new OllamaChatClientFactory().Create);
     private readonly OllamaChatClientFactory ollamaChatClientFactory = new();
     private readonly AiClientFactory chatClientFactory = new();
     private bool enabled = true;
@@ -134,7 +134,7 @@ public partial class App : Application
             {
                 var preload = new StartupModelWarmup(
                     GetStartupWarmupSettings,
-                    (settings, token) => ollamaChatClientFactory.TestConnectionAsync(settings.Endpoint, token),
+                    (settings, token) => ollamaChatClientFactory.TestConnectionAsync(settings.Endpoint, ConnectionCategory.ThisDeviceOnly, token),
                     async (settings, token) =>
                     {
                         OllamaModelState? state = await ollamaChatClientFactory.GetModelStateAsync(settings, token);
@@ -328,7 +328,7 @@ public partial class App : Application
                 throw new InvalidOperationException(resolution.Status);
             }
             var transformation = new MafTextTransformationService(
-                _ => chatClientFactory.Create(resolution.Connection, resolution.Profile),
+                (_, token) => chatClientFactory.CreateAsync(resolution.Connection, resolution.Profile, token),
                 resolution.Connection.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase),
                 maxOutputTokens: resolution.Connection.Provider == "openai-account" ? null : 128,
                 reportDiagnostics: diagnostics => LogInferenceDiagnostics("language-detection-timing", diagnostics),
@@ -457,7 +457,7 @@ public partial class App : Application
             debugLog.WriteFullText("transformation-input", inputText);
             debugLog.WriteFullText("transformation-prompt", instruction);
             var resolvedTransformationService = new MafTextTransformationService(
-                _ => chatClientFactory.Create(resolution.Connection, resolution.Profile),
+                (_, token) => chatClientFactory.CreateAsync(resolution.Connection, resolution.Profile, token),
                 resolution.Connection.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase),
                 resolution.Connection.Provider == "openai-account" ? null : DefaultActionOutputTokenBudget,
                 reportDiagnostics: diagnostics => LogInferenceDiagnostics("transformation-timing", diagnostics),
@@ -493,7 +493,7 @@ public partial class App : Application
             debugLog.WriteException("language-detection", exception);
             if (generation == session.Generation) window.ShowFailure((string)FindResource("InputLanguageInvalidResponseMessage"));
         }
-        catch (OperationCanceledException)
+        catch (Exception exception) when (exception is OperationCanceledException or OdAiException { Kind: OdAiErrorKind.Timeout })
         {
             debugLog.Write("transformation-timeout", ("timeoutSeconds", resolution.Profile?.Timeout.TotalSeconds));
             if (generation == session.Generation) await OfferProviderFailureDowngradeAsync(session, window, inputText, action, supplementaryInstructions, resolver, resolution, (string)FindResource("TransformationTimeoutError"), generation);
@@ -501,12 +501,13 @@ public partial class App : Application
         catch (Exception exception)
         {
             debugLog.WriteException("transformation", exception);
-            System.ClientModel.ClientResultException? clientException = FindClientResultException(exception);
-            if (clientException is not null) debugLog.Write("external-provider-response", ("httpStatus", clientException.Status));
-            UserFacingFailure failureKind = exception is InvalidOperationException invalid && invalid.Message.Contains("model", StringComparison.OrdinalIgnoreCase)
+            OdAiException? providerError = GetProviderError(exception);
+            if (providerError?.StatusCode is { } status) debugLog.Write("external-provider-response", ("httpStatus", (int)status));
+            UserFacingFailure failureKind = providerError?.Kind == OdAiErrorKind.ModelNotFound ||
+                exception is InvalidOperationException invalid && invalid.Message.Contains("model", StringComparison.OrdinalIgnoreCase)
                 ? UserFacingFailure.Model
                 : UserFacingFailure.Provider;
-            string failure = resolution.Connection?.Category == ConnectionCategory.External && failureKind != UserFacingFailure.Model
+            string failure = resolution.Connection?.Category == ConnectionCategory.External && (providerError is not null || failureKind != UserFacingFailure.Model)
                 ? GetExternalProviderFailureMessage(exception)
                 : session.RunningProfileId is not null ? UserFacingErrorMapper.GetMessage(failureKind) : await GetRecoveryMessageAsync(failureKind);
             if (generation == session.Generation) await OfferProviderFailureDowngradeAsync(session, window, inputText, action, supplementaryInstructions, resolver, resolution, failure, generation);
@@ -524,22 +525,24 @@ public partial class App : Application
     /// <summary>Maps safe OpenAI-compatible HTTP status categories without exposing response text or credentials.</summary>
     private string GetExternalProviderFailureMessage(Exception exception)
     {
-        System.ClientModel.ClientResultException? clientException = FindClientResultException(exception);
-        return clientException?.Status switch
+        OdAiException? error = GetProviderError(exception);
+        string key = (error?.Kind, (int?)error?.StatusCode) switch
         {
-            401 or 403 => (string)FindResource("ExternalAuthenticationFailure"),
-            404 => (string)FindResource("ExternalModelUnavailableFailure"),
-            429 => (string)FindResource("ExternalRateLimitFailure"),
-            400 or 422 => (string)FindResource("ExternalRequestRejectedFailure"),
-            _ => (string)FindResource("ExternalProviderRequestFailure")
+            (OdAiErrorKind.CredentialUnavailable or OdAiErrorKind.AccessDenied, _) or (_, 401 or 403) => "ExternalAuthenticationFailure",
+            (OdAiErrorKind.ModelNotFound, _) or (_, 404) => "ExternalModelUnavailableFailure",
+            (OdAiErrorKind.RateLimited or OdAiErrorKind.QuotaExceeded, _) or (_, 429) => "ExternalRateLimitFailure",
+            (OdAiErrorKind.InvalidConfiguration, _) or (_, 400 or 422) => "ExternalRequestRejectedFailure",
+            _ => "ExternalProviderRequestFailure"
         };
+        return (string)FindResource(key);
     }
 
-    private static System.ClientModel.ClientResultException? FindClientResultException(Exception exception)
+    /// <summary>Finds the safe classification if a layer wraps a provider error.</summary>
+    private static OdAiException? GetProviderError(Exception exception)
     {
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
-            if (current is System.ClientModel.ClientResultException clientException) return clientException;
+            if (current is OdAiException error) return error;
         }
         return null;
     }
@@ -881,12 +884,14 @@ public partial class App : Application
         string fallback = UserFacingErrorMapper.GetMessage(failure);
         debugLog.Write("user-facing-failure", ("category", failure));
         string prefix = string.IsNullOrWhiteSpace(context) ? fallback : $"{context} {fallback}";
-        if (!TryGetGuidanceSettings(out TextTransformationSettings? settings) || settings is null) return prefix;
+        if (!TryGetGuidanceSettings(out TextTransformationSettings? settings, out ConnectionCategory category) || settings is null) return prefix;
 
         try
         {
             const string instruction = "Give one brief, practical recovery step for this TextAid problem category. Do not request, repeat, or infer user text, secrets, API keys, endpoints, prompts, or exception details. Return one sentence only.";
-            string guidance = await transformationService.TransformAsync(
+            var service = new MafTextTransformationService((requestSettings, token) =>
+                ollamaChatClientFactory.CreateAsync(requestSettings.Endpoint, requestSettings.Model, requestSettings.Timeout, category, token));
+            string guidance = await service.TransformAsync(
                 new TextTransformationRequest(failure.ToString(), instruction, settings),
                 CancellationToken.None);
             string singleSentence = guidance.ReplaceLineEndings(" ").Trim();
@@ -902,9 +907,10 @@ public partial class App : Application
     }
 
     /// <summary>Selects the active local Ollama configuration, or the sole active Ollama configuration, for recovery guidance.</summary>
-    private static bool TryGetGuidanceSettings(out TextTransformationSettings? settings)
+    private static bool TryGetGuidanceSettings(out TextTransformationSettings? settings, out ConnectionCategory category)
     {
         settings = null;
+        category = ConnectionCategory.ThisDeviceOnly;
         try
         {
             ConfigurationSnapshot configuration = UserConfiguration.LoadConfiguration();
@@ -916,6 +922,7 @@ public partial class App : Application
             var selected = candidates.FirstOrDefault(candidate => candidate.Connection.Category == ConnectionCategory.ThisDeviceOnly)
                 ?? (candidates.Length == 1 ? candidates[0] : null);
             if (selected is null || selected.Profile is null) return false;
+            category = selected.Connection.Category;
             settings = CreateTransformationSettings(selected.Profile, selected.Connection);
             return true;
         }

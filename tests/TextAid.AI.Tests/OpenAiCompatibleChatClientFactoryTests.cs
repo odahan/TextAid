@@ -7,31 +7,71 @@ namespace TextAid.AI.Tests;
 public sealed class OpenAiCompatibleChatClientFactoryTests
 {
     [Fact]
-    public void Create_ApiKey_UsesTheProtectedCredential()
+    public async Task Create_ApiKey_UsesTheProtectedCredential()
     {
         var vault = new MemorySecretVault();
         vault.SetSecret("external-key", "test-api-key");
 
-        IChatClient client = new OpenAiCompatibleChatClientFactory(vault).Create(CreateConnection(AuthenticationKind.ApiKey, "external-key"), CreateProfile());
+        using IChatClient client = await new OpenAiCompatibleChatClientFactory(vault).CreateAsync(CreateConnection(AuthenticationKind.ApiKey, "external-key"), CreateProfile(), CancellationToken.None);
 
         Assert.NotNull(client);
     }
 
     [Fact]
-    public void Create_ApiKey_RejectsAMissingProtectedCredential()
+    public async Task Create_ApiKey_RejectsAMissingProtectedCredential()
     {
-        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() =>
-            new OpenAiCompatibleChatClientFactory(new MemorySecretVault()).Create(CreateConnection(AuthenticationKind.ApiKey, "external-key"), CreateProfile()));
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new OpenAiCompatibleChatClientFactory(new MemorySecretVault()).CreateAsync(CreateConnection(AuthenticationKind.ApiKey, "external-key"), CreateProfile(), CancellationToken.None));
 
         Assert.Contains("protected credential", error.Message);
     }
 
     [Fact]
-    public void Create_NoneAuthentication_CreatesAnOpenAiCompatibleChatClient()
+    public async Task Create_NoneAuthentication_CreatesAnOpenAiCompatibleChatClient()
     {
-        IChatClient client = new OpenAiCompatibleChatClientFactory().Create(CreateConnection(AuthenticationKind.None, null), CreateProfile());
+        using IChatClient client = await new OpenAiCompatibleChatClientFactory().CreateAsync(CreateConnection(AuthenticationKind.None, null), CreateProfile(), CancellationToken.None);
 
         Assert.NotNull(client);
+    }
+
+    [Fact]
+    public async Task Catalogue_UsesTheEnteredKeyWithoutOverwritingTheSavedKey()
+    {
+        await using var provider = new LoopbackProvider(
+            """{"object":"list","data":[{"id":"zeta"},{"id":"alpha"}]}""", "application/json");
+        var vault = new MemorySecretVault();
+        vault.SetSecret("external-key", "saved-key");
+        var factory = new OpenAiCompatibleChatClientFactory(vault);
+        var connection = CreateConnection(AuthenticationKind.ApiKey, "external-key") with
+        {
+            Endpoint = provider.Endpoint + "/v1"
+        };
+
+        var models = await factory.GetModelNamesAsync(connection, "entered-key", CancellationToken.None);
+
+        Assert.Equal(new[] { "alpha", "zeta" }, models);
+        var request = await provider.Request.Task;
+        Assert.Equal("/v1/models", request.Path);
+        Assert.Equal("Bearer entered-key", request.Authorization);
+        Assert.True(vault.TryGetSecret("external-key", out string key));
+        Assert.Equal("saved-key", key);
+    }
+
+    [Fact]
+    public async Task Catalogue_RejectsAnInvalidKeyInsteadOfReportingReachability()
+    {
+        await using var provider = new LoopbackProvider(
+            """{"error":{"message":"fixture error","code":"invalid_api_key"}}""", "application/json", status: 401);
+        var connection = CreateConnection(AuthenticationKind.ApiKey, "external-key") with
+        {
+            Endpoint = provider.Endpoint + "/v1"
+        };
+
+        var error = await Assert.ThrowsAsync<OD.AI.OdAiException>(() =>
+            new OpenAiCompatibleChatClientFactory(new MemorySecretVault()).GetModelNamesAsync(connection, "fixture-key", CancellationToken.None));
+
+        Assert.Equal(OD.AI.OdAiErrorKind.AccessDenied, error.Kind);
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, error.StatusCode);
     }
 
     private static ConnectionDefinition CreateConnection(AuthenticationKind authentication, string? reference) =>

@@ -14,8 +14,8 @@ public sealed class MafTextTransformationServiceTests
             Assert.Contains(messages, message => message.Text == "Original text");
             Assert.Equal("Rewrite clearly.", options?.Instructions);
             Assert.Equal(0.35f, options?.Temperature);
-            Assert.Equal(ReasoningEffort.None, options?.Reasoning?.Effort);
-            Assert.Equal(ReasoningOutput.None, options?.Reasoning?.Output);
+            Assert.Equal(false, options?.AdditionalProperties?["ollama.think"]);
+            Assert.Null(options?.Reasoning);
             return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "Rewritten text")));
         });
         var service = CreateService(client);
@@ -76,11 +76,11 @@ public sealed class MafTextTransformationServiceTests
     }
 
     [Fact]
-    public async Task TransformAsync_MapsTheThinkingChoiceToTheChatReasoningEffort()
+    public async Task TransformAsync_MapsTheThinkingChoiceToTheOllamaWireOption()
     {
         var client = new FakeChatClient((_, options, _) =>
         {
-            Assert.Equal(ReasoningEffort.High, options?.Reasoning?.Effort);
+            Assert.Equal("high", options?.AdditionalProperties?["ollama.think"]);
             return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "Rewritten text")));
         });
         var service = CreateService(client);
@@ -149,7 +149,7 @@ public sealed class MafTextTransformationServiceTests
             Assert.Contains(messages, message => message.Text == "Il pleut, c'est la nuit, il marche sous la pluie.");
             Assert.Equal(128, options?.MaxOutputTokens);
             Assert.Equal(0f, options?.Temperature);
-            Assert.Equal(ReasoningEffort.None, options?.Reasoning?.Effort);
+            Assert.Equal(false, options?.AdditionalProperties?["ollama.think"]);
             return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "{\"language\":\"fr\"}")));
         });
         var service = new AiLanguageDetectionService(new MafTextTransformationService(_ => client, true, 128));
