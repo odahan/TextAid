@@ -29,6 +29,7 @@ public partial class App : Application
     private ResultActions resultActions = null!;
     private readonly OllamaChatClientFactory ollamaChatClientFactory = new();
     private readonly AiClientFactory chatClientFactory = new();
+    private readonly OpenAiAccountSession accountSession = new();
     private bool enabled = true;
     private string? actionsDirectory;
     private string? localeFallbackNotice;
@@ -507,9 +508,18 @@ public partial class App : Application
                 exception is InvalidOperationException invalid && invalid.Message.Contains("model", StringComparison.OrdinalIgnoreCase)
                 ? UserFacingFailure.Model
                 : UserFacingFailure.Provider;
-            string failure = resolution.Connection?.Category == ConnectionCategory.External && (providerError is not null || failureKind != UserFacingFailure.Model)
-                ? GetExternalProviderFailureMessage(exception)
-                : session.RunningProfileId is not null ? UserFacingErrorMapper.GetMessage(failureKind) : await GetRecoveryMessageAsync(failureKind);
+            string failure;
+            if (resolution.Connection?.Provider == "openai-account" && providerError is not null)
+            {
+                try { failure = UiStrings.Get(await accountSession.GetFailureKeyAsync(providerError, "OpenAiRequestFailed", token)); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            }
+            else
+            {
+                failure = resolution.Connection?.Category == ConnectionCategory.External && (providerError is not null || failureKind != UserFacingFailure.Model)
+                    ? GetExternalProviderFailureMessage(exception)
+                    : session.RunningProfileId is not null ? UserFacingErrorMapper.GetMessage(failureKind) : await GetRecoveryMessageAsync(failureKind);
+            }
             if (generation == session.Generation) await OfferProviderFailureDowngradeAsync(session, window, inputText, action, supplementaryInstructions, resolver, resolution, failure, generation);
         }
     }

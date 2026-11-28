@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using OD.AI;
 using TextAid.AI;
 using TextAid.Core;
 using TextAid.App.Localization;
@@ -75,7 +76,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string openAiAccountModel = string.Empty;
     [ObservableProperty] private string openAiAccountStatus = UiStrings.Get("OpenAiDisconnected");
     [ObservableProperty] private bool isOpenAiBusy;
-    private readonly OpenAiAccountSession accountSession = OpenAiAccountSession.Create();
+    private readonly OpenAiAccountSession accountSession = new();
     private CancellationTokenSource? accountCancellation;
     public ObservableCollection<OpenAiAccountModel> OpenAiAccountModels { get; } = [];
 
@@ -92,11 +93,19 @@ public sealed partial class SettingsViewModel : ObservableObject
         accountCancellation = new CancellationTokenSource();
         try
         {
-            await accountSession.SignInAsync(new Progress<string>(key => OpenAiAccountStatus = UiStrings.Get(key)), accountCancellation.Token);
-            OpenAiAccountStatus = UiStrings.Get(accountSession.StatusKey);
+            OpenAiAccountStatus = UiStrings.Get("OpenAiWaiting");
+            OpenAiAccountStatus = UiStrings.Get(await accountSession.SignInAsync(accountCancellation.Token));
         }
         catch (OperationCanceledException) { OpenAiAccountStatus = UiStrings.Get("OpenAiSignInCancelled"); }
-        catch (OpenAiAccountException error) { OpenAiAccountStatus = UiStrings.TryGet(error.Message) ?? UiStrings.Get("OpenAiRequestFailed"); }
+        catch (OdAiException error)
+        {
+            OpenAiAccountStatus = UiStrings.Get(error.Kind switch
+            {
+                OdAiErrorKind.Timeout => "OpenAiSignInTimeout",
+                OdAiErrorKind.CredentialUnavailable => "OpenAiStorageFailed",
+                _ => "OpenAiAuthorizationFailed"
+            });
+        }
         catch { OpenAiAccountStatus = UiStrings.Get("OpenAiRequestFailed"); }
         finally { IsOpenAiBusy = false; accountCancellation.Dispose(); accountCancellation = null; }
     }
@@ -119,6 +128,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             OpenAiAccountModel = selected;
             OpenAiAccountStatus = UiStrings.Get(models.Count == 0 ? "OpenAiNoModels" : "OpenAiChooseModel");
         }
+        catch (OdAiException error)
+        {
+            OpenAiAccountStatus = UiStrings.Get(await accountSession.GetFailureKeyAsync(error, "OpenAiModelsFailed"));
+        }
         catch { OpenAiAccountStatus = UiStrings.Get("OpenAiModelsFailed"); }
         finally { IsOpenAiBusy = false; accountCancellation.Dispose(); accountCancellation = null; }
     }
@@ -134,13 +147,17 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             if (string.IsNullOrWhiteSpace(OpenAiAccountModel) || !(await accountSession.GetModelsAsync(accountCancellation.Token)).Any(model => model.Slug == OpenAiAccountModel))
                 throw new OpenAiAccountException("OpenAiChooseModel");
-            var connection = new ConnectionDefinition("openai-account", ConnectionCategory.External, "openai-account", UserConfiguration.DefaultExternalEndpoint, true, AuthenticationKind.OpenAiAccount, "openai-account-session");
+            var connection = new ConnectionDefinition("openai-account", ConnectionCategory.External, "openai-account", UserConfiguration.DefaultExternalEndpoint, true, AuthenticationKind.OpenAiAccount, OpenAiAccountSession.Reference);
             var profile = new ModelProfile("openai-account-default", connection.Id, OpenAiAccountModel, 0.2f, TimeSpan.FromMinutes(2), new Dictionary<string, object?>());
             var service = new MafTextTransformationService((_, token) => aiClientFactory.CreateAsync(connection, profile, token), false, honorConfiguredTimeout: true);
             await service.TransformAsync(new TextTransformationRequest("Hello.", "Return a short greeting.", new TextTransformationSettings(connection.Endpoint, profile.Model, profile.Temperature, profile.Timeout, 8192, ThinkingMode.Off)), accountCancellation.Token);
             OpenAiAccountStatus = UiStrings.Get("OpenAiTestSucceeded");
         }
-        catch (OpenAiAccountException error) { OpenAiAccountStatus = UiStrings.TryGet(error.Message) ?? UiStrings.Get("OpenAiRequestFailed"); }
+        catch (OpenAiAccountException error) { OpenAiAccountStatus = UiStrings.Get(error.Message); }
+        catch (OdAiException error)
+        {
+            OpenAiAccountStatus = UiStrings.Get(await accountSession.GetFailureKeyAsync(error, "OpenAiRequestFailed"));
+        }
         catch { OpenAiAccountStatus = UiStrings.Get("OpenAiRequestFailed"); }
         finally { IsOpenAiBusy = false; accountCancellation.Dispose(); accountCancellation = null; }
     }
@@ -219,7 +236,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             OpenAiAccountModel = configuration.Profiles.FirstOrDefault(profile => profile.ConnectionId == account?.Id)?.Model ?? string.Empty;
             OpenAiAccountModels.Clear();
             if (!string.IsNullOrWhiteSpace(OpenAiAccountModel)) OpenAiAccountModels.Add(new(OpenAiAccountModel, OpenAiAccountModel));
-            OpenAiAccountStatus = UiStrings.Get(accountSession.StatusKey);
+            try { OpenAiAccountStatus = UiStrings.Get(await accountSession.GetStatusKeyAsync()); }
+            catch (OdAiException) { OpenAiAccountStatus = UiStrings.Get("OpenAiStorageFailed"); }
             ModelProfile? externalProfile = external is null ? null : configuration.Profiles.FirstOrDefault(profile => profile.ConnectionId.Equals(external.Id, StringComparison.OrdinalIgnoreCase));
             ExternalEndpoint = string.IsNullOrWhiteSpace(external?.Endpoint) ? UserConfiguration.DefaultExternalEndpoint : external.Endpoint;
             ExternalModel = externalProfile?.Model ?? string.Empty;

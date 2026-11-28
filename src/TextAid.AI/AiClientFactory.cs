@@ -8,6 +8,7 @@ public sealed class AiClientFactory
 {
     private readonly OllamaChatClientFactory ollamaFactory = new();
     private readonly OpenAiCompatibleChatClientFactory externalFactory = new();
+    private readonly OpenAiAccountSession accountSession = new();
 
     /// <summary>Creates a client for a validated, resolved connection.</summary>
     public Task<IChatClient> CreateAsync(ConnectionDefinition connection, ModelProfile profile,
@@ -25,11 +26,9 @@ public sealed class AiClientFactory
         {
             if (profile.ProviderOptions.Count > 0) throw new OpenAiAccountException("OpenAiUnsupportedOptions");
             if (connection.Category != ConnectionCategory.External || connection.Endpoint != UserConfiguration.DefaultExternalEndpoint ||
-                connection.Authentication != AuthenticationKind.OpenAiAccount || connection.SecretReference != "openai-account-session")
+                connection.Authentication != AuthenticationKind.OpenAiAccount || connection.SecretReference != OpenAiAccountSession.Reference)
                 throw new OpenAiAccountException("OpenAiReconnect");
-            return Task.FromResult<IChatClient>(new OpenAiAccountChatClient(
-                new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan },
-                OpenAiAccountSession.Create(connection.SecretReference), profile.Model));
+            return accountSession.CreateClientAsync(profile, cancellationToken);
         }
 
         throw new NotSupportedException($"The '{connection.Provider}' provider is not supported.");
