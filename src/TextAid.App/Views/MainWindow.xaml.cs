@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     public MainWindow(InvocationSession session, Action showApplicationMenu, Action<MainWindow, InvocationSession> replace, Action<MainWindow, InvocationSession> copy, Action<MainWindow, InvocationSession> process, Action<MainWindow, InvocationSession> instructions, Action<MainWindow, InvocationSession> reset, Action<MainWindow, InvocationSession> free, bool isUiTranslationRequired)
     {
         InitializeComponent();
+        VersionText.Text = $"v{App.DisplayVersion}";
         this.session = session;
         this.showApplicationMenu = showApplicationMenu ?? throw new ArgumentNullException(nameof(showApplicationMenu));
         var viewModel = new MainViewModel(session, () => replace(this, session), () => copy(this, session), () => process(this, session), () => instructions(this, session), () => reset(this, session), () => free(this, session), Close, isUiTranslationRequired);

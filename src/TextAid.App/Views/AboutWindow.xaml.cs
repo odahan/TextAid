@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Navigation;
@@ -13,10 +12,7 @@ public partial class AboutWindow : Window
     public AboutWindow()
     {
         InitializeComponent();
-        Assembly assembly = Assembly.GetExecutingAssembly();
-        string? informationalVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        string? version = informationalVersion?.Split('+', 2)[0] ?? assembly.GetName().Version?.ToString(3);
-        DataContext = new { VersionText = $"Version {version}" };
+        DataContext = new { VersionText = $"Version {App.DisplayVersion}" };
         Loaded += (_, _) => ActivateForUserInput();
         SourceInitialized += (_, _) => WindowsShell.TryEnableDarkCaption(new WindowInteropHelper(this).Handle);
     }

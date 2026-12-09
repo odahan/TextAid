@@ -1,5 +1,6 @@
 using System.IO;
 using System.Diagnostics;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -17,6 +18,12 @@ namespace TextAid.App;
 /// <summary>Owns the resident tray lifecycle and one active invocation session.</summary>
 public partial class App : Application
 {
+    /// <summary>Gets the display version without the commit identifier added by the build.</summary>
+    internal static string DisplayVersion { get; } =
+        typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+', 2)[0]
+        ?? typeof(App).Assembly.GetName().Version?.ToString(3)
+        ?? string.Empty;
+
     private const int DefaultActionOutputTokenBudget = 16_384;
     private KeyboardHook? hook;
     private TrayIcon? tray;

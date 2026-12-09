@@ -71,7 +71,10 @@
                     <ColumnDefinition Width="143*"/>
                 </Grid.ColumnDefinitions>
 
-                <TextBlock Text="{DynamicResource MainWindowHeading}" Grid.ColumnSpan="3" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource AppTitleBrush}"/>
+                <StackPanel Grid.ColumnSpan="3" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <TextBlock Text="{DynamicResource MainWindowHeading}" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource AppTitleBrush}"/>
+                    <TextBlock x:Name="VersionText" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
                 <Border Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="{Binding HasActiveConnection, Converter={StaticResource BooleanToVisibilityConverter}}" ToolTip="{Binding ActiveConnectionLabel}" AutomationProperties.Name="{Binding ActiveConnectionLabel}" Margin="10,0,0,0" Padding="5,2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="9">
                     <StackPanel Orientation="Horizontal">
                         <Ellipse Style="{StaticResource ConnectionIndicatorDot}" VerticalAlignment="Center" Margin="0,0,5,0"/>
@@ -83,13 +86,24 @@
                 <Button Content="☰" Click="OnShowApplicationMenu" ToolTip="{DynamicResource ApplicationMenuToolTip}" Width="42" Padding="0" HorizontalAlignment="Center" BorderThickness="0" Background="Transparent" VerticalAlignment="Center"/>
             </Grid>
             <StackPanel Grid.Row="2" IsEnabled="{Binding IsSessionPrepared}">
-                <ComboBox ItemsSource="{Binding ModelChoices}" SelectedItem="{Binding SelectedModelChoice}" IsEnabled="{Binding CanSelectModel}" Visibility="{Binding ShowModelSelector, Converter={StaticResource BooleanToVisibilityConverter}}" AutomationProperties.Name="{DynamicResource NextActionModelLabel}" ToolTip="{DynamicResource NextActionModelLabel}" Margin="0,0,0,8">
-                    <ComboBox.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock Text="{Binding Label}"/>
-                        </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                </ComboBox>
+                <Grid HorizontalAlignment="Left" Margin="0,0,0,8"
+                      Visibility="{Binding ShowModelSelector, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="240"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="AiConnectionLabel" Text="{DynamicResource NextActionModelLabel}" VerticalAlignment="Center"
+                               MaxWidth="260" TextWrapping="Wrap" Margin="0,0,10,0" FontWeight="SemiBold"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <ComboBox Grid.Column="1" ItemsSource="{Binding ModelChoices}" SelectedItem="{Binding SelectedModelChoice}"
+                              IsEnabled="{Binding CanSelectModel}" AutomationProperties.LabeledBy="{Binding ElementName=AiConnectionLabel}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </Grid>
                 <Border Background="Transparent" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="8" Margin="0,0,0,0">
                     <StackPanel Grid.Column="1">
                         <ItemsControl ItemsSource="{Binding Presets}">

@@ -5,8 +5,8 @@ internal static class EnglishStringCatalog
 {
     internal static IReadOnlyDictionary<string, string> Values { get; } = new Dictionary<string, string>
     {
-        ["DefaultModelChoice"] = "Default",
-        ["NextActionModelLabel"] = "Model for the next action",
+        ["DefaultModelChoice"] = "Automatic",
+        ["NextActionModelLabel"] = "Force AI connection",
         ["TransferResultLabel"] = "Use the complete result as input",
         ["TransferredResultMessage"] = "Result transferred. Choose an action and select Process to continue.",
         ["ApiKeyConnectionLabel"] = "External API key",

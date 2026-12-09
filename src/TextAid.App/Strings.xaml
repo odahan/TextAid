@@ -236,8 +236,8 @@
     <sys:String x:Key="Action.answer-this-mail">Answer this mail</sys:String>
     <sys:String x:Key="Action.Synonymes">Synonyms</sys:String>
     <sys:String x:Key="Action.humanize">Humanize</sys:String>
-    <sys:String x:Key="DefaultModelChoice">Default</sys:String>
-    <sys:String x:Key="NextActionModelLabel">Model for the next action</sys:String>
+    <sys:String x:Key="DefaultModelChoice">Automatic</sys:String>
+    <sys:String x:Key="NextActionModelLabel">Force AI connection</sys:String>
     <sys:String x:Key="TransferResultLabel">Use the complete result as input</sys:String>
     <sys:String x:Key="TransferredResultMessage">Result transferred. Choose an action and select Process to continue.</sys:String>
     <sys:String x:Key="ApiKeyConnectionLabel">External API key</sys:String>
