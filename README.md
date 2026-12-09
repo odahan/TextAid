@@ -58,6 +58,10 @@ To create the canonical single-file Release executable, run:
 
 The resulting executable is `src/TextAid.App/bin/Publish/TextAid.exe`.
 
+Users can choose **Check for updates** from the TextAid tray menu. TextAid downloads an update after the user chooses **Update and restart** and verifies the download against the SHA-256 digest reported by GitHub. Updates require the published executable to be in a writable local NTFS directory.
+
+For in-app updates, publish a stable release on GitHub with a dotted version tag that matches the application version (for example, `v1.3.8`) and attach the published file as `TextAid.exe`. GitHub must report the asset's size and SHA-256 digest. Legacy tags such as `V137` are ignored by the updater.
+
 To launch the published app from a packaged development host such as Codex, use `./start.ps1`. It dispatches through the Windows desktop shell so TextAid uses the normal user configuration. You can also start the executable directly from File Explorer.
 
 ## Project method

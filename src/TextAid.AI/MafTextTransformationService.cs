@@ -48,7 +48,6 @@ public sealed class MafTextTransformationService(
                 : Math.Max(1024, request.Settings.ContextSize / 2);
             chatOptions.MaxOutputTokens = outputBudget;
             chatOptions.Temperature = request.Settings.Temperature;
-            chatOptions.ToolMode = ChatToolMode.None;
             chatOptions.AdditionalProperties = new()
             {
                 ["ollama.num_ctx"] = request.Settings.ContextSize,

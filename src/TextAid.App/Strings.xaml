@@ -191,6 +191,17 @@
     <sys:String x:Key="OpenLabel">Open</sys:String>
     <sys:String x:Key="SettingsLabel">Settings</sys:String>
     <sys:String x:Key="AboutLabel">About</sys:String>
+    <sys:String x:Key="UpdateCheckLabel">Check for updates</sys:String>
+    <sys:String x:Key="UpdatesTitle">TextAid updates</sys:String>
+    <sys:String x:Key="UpdateCheckingMessage">Checking GitHub for a new version…</sys:String>
+    <sys:String x:Key="UpdateCurrentMessage">No compatible update is available.</sys:String>
+    <sys:String x:Key="UpdateCheckFailedMessage">TextAid could not check for updates.</sys:String>
+    <sys:String x:Key="UpdateAvailableMessage">TextAid {0} is available. TextAid will close its open windows and restart automatically after the update is ready.</sys:String>
+    <sys:String x:Key="UpdateLaterLabel">Later</sys:String>
+    <sys:String x:Key="UpdateInstallLabel">Update and restart</sys:String>
+    <sys:String x:Key="UpdateDownloadingMessage">Downloading and verifying the update…</sys:String>
+    <sys:String x:Key="UpdateCancelledMessage">The update operation was cancelled.</sys:String>
+    <sys:String x:Key="UpdateFailedMessage">TextAid could not install the update.</sys:String>
     <sys:String x:Key="ExitLabel">Exit</sys:String>
     <sys:String x:Key="SettingsMessage">Configuration editing is coming in a later version.</sys:String>
     <sys:String x:Key="CloseLabel">Close</sys:String>

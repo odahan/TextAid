@@ -2,7 +2,15 @@ $ErrorActionPreference = 'Stop'
 
 $projectPath = Join-Path $PSScriptRoot 'src\TextAid.App\TextAid.App.csproj'
 $publishDirectory = Join-Path $PSScriptRoot 'src\TextAid.App\bin\Publish'
+$executablePath = Join-Path $publishDirectory 'TextAid.exe'
 $nugetScratch = Join-Path $PSScriptRoot 'src\TextAid.App\obj\NuGetScratch'
+
+$runningInstance = Get-Process -Name TextAid -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $executablePath } |
+    Select-Object -First 1
+if ($null -ne $runningInstance) {
+    throw "TextAid is running from the publish folder. Choose Exit from its notification-area menu, then run Publish.BAT again."
+}
 
 New-Item -ItemType Directory -Path $publishDirectory, $nugetScratch -Force | Out-Null
 if ((Get-Item -LiteralPath $publishDirectory).Attributes -band [IO.FileAttributes]::ReparsePoint) {

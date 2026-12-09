@@ -10,6 +10,7 @@ using TextAid.AI;
 using TextAid.Platform.Windows;
 using TextAid.App.Views;
 using TextAid.App.Localization;
+using TextAid.App.ViewModels;
 
 namespace TextAid.App;
 
@@ -23,6 +24,7 @@ public partial class App : Application
     private SettingsWindow? settingsWindow;
     private StartupNoticeWindow? startupNoticeWindow;
     private AboutWindow? aboutWindow;
+    private UpdateWindow? updateWindow;
     private ActionsWindow? actionsWindow;
     private TranslationReviewWindow? translationReviewWindow;
     private Mutex? instanceMutex;
@@ -184,7 +186,7 @@ public partial class App : Application
     private void ShowStartupNotice()
     {
         if (startupNoticeWindow is { IsVisible: true }) return;
-        if (settingsWindow is not null || aboutWindow is not null) return;
+        if (settingsWindow is not null || aboutWindow is not null || updateWindow is not null) return;
         startupNoticeWindow = new StartupNoticeWindow();
         startupNoticeWindow.SettingsRequested += (_, _) => ShowSettings();
         startupNoticeWindow.Closed += (_, _) => startupNoticeWindow = null;
@@ -207,7 +209,7 @@ public partial class App : Application
     /// <summary>Shows the session before applying its clipboard and configuration data.</summary>
     private async Task CaptureAsync(nint source, uint? clipboardSequence, InvocationShortcut shortcut)
     {
-        if (!enabled || sessionWindow is not null) return;
+        if (!enabled || sessionWindow is not null || updateWindow is not null) return;
         long started = Stopwatch.GetTimestamp();
         var session = new InvocationSession(source, string.Empty);
         var window = new MainWindow(session, ShowTrayMenu, ReplaceOutput, CopyResult,
@@ -707,6 +709,12 @@ public partial class App : Application
 
     private void ShowTrayMenu()
     {
+        if (updateWindow is not null)
+        {
+            updateWindow.Activate();
+            return;
+        }
+
         string Label(string key) => (string)FindResource(key);
         var itemStyle = (Style)FindResource("TrayMenuItemStyle");
         var separatorStyle = (Style)FindResource("TraySeparatorStyle");
@@ -727,6 +735,8 @@ public partial class App : Application
         open.Click += (_, _) => _ = CaptureWithFeedbackAsync(0);
         var about = new MenuItem { Header = Label("AboutLabel"), Style = itemStyle };
         about.Click += (_, _) => ShowAbout();
+        var updates = new MenuItem { Header = Label("UpdateCheckLabel"), Style = itemStyle };
+        updates.Click += (_, _) => ShowUpdates();
         var exit = new MenuItem { Header = Label("ExitLabel"), Style = itemStyle };
         exit.Click += (_, _) => Shutdown();
         menu.Items.Add(toggle);
@@ -736,9 +746,29 @@ public partial class App : Application
         menu.Items.Add(translationReview);
         menu.Items.Add(settings);
         menu.Items.Add(about);
+        menu.Items.Add(updates);
         menu.Items.Add(new Separator { Style = separatorStyle });
         menu.Items.Add(exit);
         menu.IsOpen = true;
+    }
+
+    private void ShowUpdates()
+    {
+        var viewModel = new UpdateViewModel(FindResource,
+            () => !Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished);
+        var window = new UpdateWindow(viewModel, checkOnOpen: true);
+        if (Windows.OfType<Window>().FirstOrDefault(candidate => candidate.IsActive) is { } owner)
+            window.Owner = owner;
+
+        updateWindow = window;
+        try
+        {
+            if (window.ShowDialog() == true) Shutdown();
+        }
+        finally
+        {
+            updateWindow = null;
+        }
     }
 
     private void ShowSettings()

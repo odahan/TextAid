@@ -1,4 +1,5 @@
 using Microsoft.Extensions.AI;
+using OD.AI;
 using TextAid.AI;
 using TextAid.Core;
 
@@ -140,6 +141,46 @@ public sealed class MafTextTransformationServiceTests
     }
 
     private static MafTextTransformationService CreateService(FakeChatClient client) => new(_ => client);
+
+    [Theory]
+    [InlineData("", "Rewrite.", "local-model", "http://127.0.0.1:11434", typeof(ArgumentException), "Input text is required.")]
+    [InlineData("Original", " ", "local-model", "http://127.0.0.1:11434", typeof(ArgumentException), "An instruction is required.")]
+    [InlineData("Original", "Rewrite.", "", "http://127.0.0.1:11434", typeof(InvalidOperationException), "No Ollama model is selected.")]
+    [InlineData("Original", "Rewrite.", "local-model", "relative/path", typeof(InvalidOperationException), "The Ollama endpoint is invalid.")]
+    public async Task TransformAsync_RejectsInvalidRequestsBeforeCreatingAClient(
+        string input, string instruction, string model, string endpoint, Type errorType, string message)
+    {
+        var service = new MafTextTransformationService(_ => throw new Xunit.Sdk.XunitException("The client should not be created."));
+        var request = new TextTransformationRequest(input, instruction, CreateRequest().Settings with
+        {
+            Model = model,
+            Endpoint = endpoint
+        });
+
+        var error = await Assert.ThrowsAsync(errorType, () => service.TransformAsync(request, CancellationToken.None));
+
+        Assert.StartsWith(message, error.Message);
+    }
+
+    [Theory]
+    [InlineData(OdAiErrorKind.Timeout, true)]
+    [InlineData(OdAiErrorKind.InvalidConfiguration, false)]
+    public async Task TransformAsync_ReportsDiagnosticsForProviderErrors(OdAiErrorKind kind, bool cancelled)
+    {
+        var failure = new OdAiException(kind, "Provider failure.");
+        var client = new FakeChatClient((_, _, _) => throw failure);
+        InferenceDiagnostics? diagnostics = null;
+        var service = new MafTextTransformationService(_ => client, reportDiagnostics: value => diagnostics = value);
+
+        var error = await Assert.ThrowsAsync<OdAiException>(() =>
+            service.TransformAsync(CreateRequest(), CancellationToken.None));
+
+        Assert.Same(failure, error);
+        Assert.NotNull(diagnostics);
+        Assert.False(diagnostics.Completed);
+        Assert.Equal(cancelled, diagnostics.Cancelled);
+        Assert.Null(diagnostics.FirstResponseMilliseconds);
+    }
 
     [Fact]
     public async Task LanguageDetection_UsesOneShortMafRequestWithoutLocalReasoning()
