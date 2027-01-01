@@ -20,6 +20,11 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
     public string InputText { get; private set; } = inputText;
     /// <summary>Gets the AI-detected language of the current input, if identification succeeded.</summary>
     public string? DetectedInputLanguage { get; private set; }
+    /// <summary>Gets the source selected for this input only, independently of the cached detection.</summary>
+    public LanguageOption? ManualInputLanguage { get; private set; }
+    /// <summary>Indicates that classification succeeded but the current source still needs clarification.</summary>
+    public bool IsInputLanguageUndetermined =>
+        IsInputLanguageDetectionComplete && DetectedInputLanguage is null && ManualInputLanguage is null;
     /// <summary>Gets whether the current input is awaiting an AI language response.</summary>
     public bool IsDetectingInputLanguage { get; private set; }
     /// <summary>Gets whether detection completed, including an indeterminate response.</summary>
@@ -65,11 +70,31 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
     /// <summary>Gets the monotonically increasing generation number.</summary>
     public int Generation { get; private set; }
 
-    /// <summary>Chooses a translation direction that must be reconsidered if the input changes.</summary>
+    /// <summary>Chooses a translation direction that must be reconsidered if the input or its source changes.</summary>
     public void SelectAutomaticTranslationDestination(string detectedLanguage, string userLanguage, string preferredLanguage)
     {
         OutputLanguage = QuickTranslationRouting.SelectDestination(detectedLanguage, userLanguage, preferredLanguage);
         outputLanguageWasAutomatic = true;
+    }
+
+    /// <summary>Overrides or restores automatic identification without losing a completed detection for the same text.</summary>
+    public void SetManualInputLanguage(string? languageCode)
+    {
+        LanguageOption? language = languageCode is null ? null : LanguageCatalog.Get(languageCode);
+        if (ManualInputLanguage == language) return;
+
+        InvalidateForLanguageChoice();
+        CancelInputLanguageDetection();
+        ManualInputLanguage = language;
+        if (outputLanguageWasAutomatic) OutputLanguage = "Unchanged";
+        LanguageDetectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Keeps the selected provider for the translation that will resume after a language choice.</summary>
+    public void InvalidateForLanguageChoice()
+    {
+        if (State == InvocationState.Transforming) NextProfileId = RunningProfileId;
+        InvalidateResult();
     }
 
     /// <summary>Cancels any pending generation and makes a fresh result authoritative.</summary>
@@ -81,6 +106,7 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
         cancellation.Dispose();
         cancellation = new CancellationTokenSource();
         OutputText = null;
+        ResultLanguage = null;
         State = InvocationState.Transforming;
         return ++Generation;
     }
@@ -95,6 +121,7 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
         }
 
         OutputText = null;
+        ResultLanguage = null;
         if (State is InvocationState.Transforming or InvocationState.ResultReady) State = InvocationState.Ready;
     }
 
@@ -115,15 +142,14 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
         if (!HasCurrentResult) return false;
         string text = OutputText!;
         string? language = ResultLanguage;
-        // Force invalidation even when the result happens to equal the input.
         InvalidateResult();
         CancelInputLanguageDetection();
         InputText = text;
+        ManualInputLanguage = null;
         if (outputLanguageWasAutomatic) OutputLanguage = "Unchanged";
         DetectedInputLanguage = language;
         IsInputLanguageDetectionComplete = language is not null;
         languageDetectionTask = language is null ? null : Task.FromResult<string?>(language);
-        ResultLanguage = null;
         LanguageDetectionChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
@@ -160,6 +186,7 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
         ArgumentNullException.ThrowIfNull(input);
         SourceWindow = 0;
         SetInputText(input);
+        SetManualInputLanguage(null);
         SupplementaryInstructions = null;
         IsFreeMode = true;
         OutputText = null;
@@ -174,6 +201,7 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
     {
         if (string.IsNullOrWhiteSpace(input)) SourceWindow = 0;
         SetInputText(input);
+        SetManualInputLanguage(null);
         State = failed ? InvocationState.Failed : InvocationState.Ready;
     }
 
@@ -184,6 +212,7 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
         if (string.Equals(InputText, input, StringComparison.Ordinal)) return;
         InvalidateResult();
         InputText = input;
+        ManualInputLanguage = null;
         if (outputLanguageWasAutomatic) OutputLanguage = "Unchanged";
         languageDetectionCancellation.Cancel();
         languageDetectionCancellation.Dispose();
@@ -196,11 +225,12 @@ public sealed class InvocationSession(nint sourceWindow, string inputText) : IDi
         LanguageDetectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Shares one asynchronous detection request per input and retries only failed requests.</summary>
+    /// <summary>Uses the chosen source immediately or shares one detection request per input, retrying only failed requests.</summary>
     public Task<string?> DetectInputLanguageAsync(Func<string, CancellationToken, Task<string?>> detect)
     {
         ArgumentNullException.ThrowIfNull(detect);
         if (string.IsNullOrWhiteSpace(InputText)) return Task.FromResult<string?>(null);
+        if (ManualInputLanguage is not null) return Task.FromResult<string?>(ManualInputLanguage.Code);
         if (languageDetectionTask is null || languageDetectionTask.IsFaulted || languageDetectionTask.IsCanceled)
         {
             languageDetectionTask = DetectCurrentInputAsync(detect, InputText, languageDetectionCancellation.Token);

@@ -887,3 +887,11 @@ Scope/impact review: no V1 or other closed lot is reopened, and no accepted resu
 
 Replaces: Only the future applicability of the specific three-connection, default-profile-only and one-operation-per-session clauses identified above; original texts and closed results are preserved.
 Replaced by: None
+
+## D-047 — Let users identify or correct a translation source
+
+The change approved on 2027-01-01 adds a source selector, priority for the two configured languages, immediate translation after manual selection, and two direction buttons in the preview when identification is inconclusive.
+
+An isolated word can belong to several languages. Keep the existing asynchronous identification and allow the user to override it for the current text. A manual choice supplies the source to the translator without a second classification. The automatic destination follows the corrected source. An explicitly selected destination stays in effect.
+
+This supplements D-044 and R-032. An explicit source or direction now resolves ambiguity as well as an explicit destination. Provider failures retain their existing handling.

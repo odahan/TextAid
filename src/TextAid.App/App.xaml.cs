@@ -408,23 +408,12 @@ public partial class App : Application
                 throw new OpenAiAccountException("OpenAiUnsupportedOptions");
             TextTransformationSettings settings = action.ApplyInferenceSettings(CreateTransformationSettings(resolution.Profile, resolution.Connection));
 
-            window.ShowTransforming((string)FindResource("DetectingInputLanguageMessage"));
-            string? detectedInputLanguage = await session.DetectInputLanguageAsync(
+            if (session.ManualInputLanguage is null && !session.IsInputLanguageDetectionComplete)
+                window.ShowTransforming((string)FindResource("DetectingInputLanguageMessage"));
+            string? inputLanguage = await session.DetectInputLanguageAsync(
                 (input, detectionToken) => DetectLanguageWithResolutionAsync(input, resolution, action, detectionToken)).WaitAsync(token);
             if (!window.IsLoaded || generation != session.Generation) return;
-            if (!session.IsFreeMode && action.IsReserved && session.OutputLanguage.Equals("Unchanged", StringComparison.OrdinalIgnoreCase))
-            {
-                if (detectedInputLanguage is null)
-                {
-                    window.ShowFailure((string)FindResource("InputLanguageUndeterminedMessage"));
-                    return;
-                }
-                ConfigurationSnapshot routingConfiguration = await Task.Run(UserConfiguration.LoadConfiguration, token);
-                if (token.IsCancellationRequested || !window.IsLoaded || generation != session.Generation) return;
-                session.SelectAutomaticTranslationDestination(
-                    detectedInputLanguage, routingConfiguration.UserLanguage, routingConfiguration.PreferredTranslationLanguage);
-                window.RefreshOutputLanguage();
-            }
+            if (!session.IsFreeMode && action.IsReserved && !window.TryResolveTranslationDestination(inputLanguage)) return;
 
             if (resolution.Connection.Category == ConnectionCategory.ThisDeviceOnly
                 && resolution.Connection.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase)
@@ -443,30 +432,10 @@ public partial class App : Application
             debugLog.Write("transformation-started", ("category", resolution.Connection.Category), ("inputLength", inputText.Length));
 
             debugLog.Write("action-inference-settings", ("contextSize", settings.ContextSize), ("thinkingLevel", (int)settings.Thinking));
-            string instruction = session.IsFreeMode
-                ? "Respond directly to the user message."
-                : TemplateRenderer.Render(action.PromptTemplate, inputText, supplementaryInstructions);
-            string outputLanguageCode = string.IsNullOrWhiteSpace(session.OutputLanguage) ? "Unchanged" : session.OutputLanguage;
-            if (!outputLanguageCode.Equals("Unchanged", StringComparison.OrdinalIgnoreCase))
-            {
-                LanguageOption outputLanguage = LanguageCatalog.Supported.Single(option => option.Code.Equals(outputLanguageCode, StringComparison.OrdinalIgnoreCase));
-                instruction = $"{instruction}\n\nGENERATION LANGUAGE = {outputLanguage.EnglishName} ({outputLanguage.Code}). Write the entire result in this language. Do not return the result in the source language unless it is {outputLanguage.EnglishName}.";
-            }
-            else
-            {
-                instruction = detectedInputLanguage is null
-                    ? $"{instruction}\n\nWrite the result in the same language or languages as the input. Do not translate it."
-                    : $"{instruction}\n\nGENERATION LANGUAGE = {detectedInputLanguage}. This is the detected language tag of the input. Write the entire result in this language; do not translate it into another language.";
-            }
-            if (session.MarkdownOutputEnabled)
-                instruction = $"{instruction}\n\nFormat the entire result as GitHub-flavored Markdown. Use Markdown only; do not wrap it in a fenced code block unless the requested content itself is code.";
-            else
-                instruction = $"{instruction}\n\nReturn plain text only. Do not use Markdown syntax, including headings, emphasis markers, lists, tables, links, block quotes, or fenced code blocks.";
-            instruction = $"{instruction}\n\nEMOJI POLICY: Preserve every emoji from the input exactly as it appears. Do not introduce emojis, icons, or decorative symbols unless the user explicitly requests them in this invocation. Do not remove or alter input emojis unless the user explicitly asks you to do so.";
-            if (!session.IsFreeMode && !string.IsNullOrWhiteSpace(supplementaryInstructions) && !TemplateRenderer.ContainsAnswerPlaceholder(action.PromptTemplate))
-                instruction = $"{instruction}\n\nAdditional user instructions for this invocation:\n{supplementaryInstructions}";
+            string outputLanguageCode = session.OutputLanguage;
+            var request = TemplateRenderer.RenderRequest(action, session, inputText, supplementaryInstructions, settings);
             debugLog.WriteFullText("transformation-input", inputText);
-            debugLog.WriteFullText("transformation-prompt", instruction);
+            debugLog.WriteFullText("transformation-prompt", request.Instruction);
             var resolvedTransformationService = new MafTextTransformationService(
                 (_, token) => chatClientFactory.CreateAsync(resolution.Connection, resolution.Profile, token),
                 resolution.Connection.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase),
@@ -477,9 +446,8 @@ public partial class App : Application
                     if (window.IsLoaded && generation == session.Generation && session.State == InvocationState.Transforming)
                         window.ShowPartialResult(preview);
                 }), honorConfiguredTimeout: resolution.Connection.Provider == "openai-account");
-            var request = new TextTransformationRequest(inputText, instruction, settings);
             string output = await Task.Run(() => resolvedTransformationService.TransformAsync(request, token), token);
-            string? resultLanguage = outputLanguageCode.Equals("Unchanged", StringComparison.OrdinalIgnoreCase) ? detectedInputLanguage : outputLanguageCode;
+            string? resultLanguage = outputLanguageCode.Equals("Unchanged", StringComparison.OrdinalIgnoreCase) ? inputLanguage : outputLanguageCode;
             if (!window.IsLoaded || !session.TryCompleteGeneration(generation, output, resultLanguage)) return;
             session.SupplementaryInstructions = null;
             debugLog.Write("transformation-completed", ("outputLength", output.Length));

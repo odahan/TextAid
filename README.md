@@ -15,7 +15,8 @@ TextAid captures selected text from another Windows application, applies one con
 ## Features
 
 - Capture selected text with `Ctrl+C`, then `C` to choose an action, or `Ctrl+C`, then `T` for immediate translation.
-- Identify the captured language through an asynchronous AI request on both shortcuts, without blocking the interface. Reuse the response until the text changes; ambiguous input requires an explicit translation destination.
+- Both shortcuts detect the source language in the background. If a word or phrase is ambiguous, choose either translation direction in the preview or select **Other language…**.
+- Correct the source beside **Captured text** even after a successful detection. Your two preferred languages appear first after **Automatic detection**. Choosing a source for Translate starts translation immediately and keeps any output language you explicitly selected. Editing the input clears the source override.
 - Rewrite, correct, translate, summarize, shorten, expand, simplify, change tone, humanize, or create declarative custom actions.
 - Preview raw or rendered Markdown results in a dark Windows interface.
 - In the result window, use `Ctrl+Shift+C` to copy the full result or `Ctrl+Enter` to replace the original selection. Actions run when the shortcut keys are released and a valid result is available; replacement also requires a captured source window. `Ctrl+C` keeps its usual text-selection behavior.

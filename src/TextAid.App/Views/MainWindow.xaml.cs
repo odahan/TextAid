@@ -77,6 +77,7 @@ public partial class MainWindow : Window
     {
         if (args.Key == Key.Escape)
         {
+            if (SourceLanguagePicker.IsDropDownOpen) return;
             pendingResultCommand = null;
             Close();
             return;
@@ -142,8 +143,9 @@ public partial class MainWindow : Window
     /// <summary>Updates the persistent Full log indicator without closing the active session.</summary>
     public void SetFullLogActive(bool active) => ((MainViewModel)DataContext).SetFullLogActive(active);
 
-    /// <summary>Refreshes the visible output language after automatic Translate routing.</summary>
-    public void RefreshOutputLanguage() => ((MainViewModel)DataContext).RefreshOutputLanguage();
+    /// <summary>Updates the destination or presents a language choice in the preview.</summary>
+    public bool TryResolveTranslationDestination(string? inputLanguage) =>
+        ((MainViewModel)DataContext).TryResolveTranslationDestination(inputLanguage);
 
     /// <summary>Updates the persistent UI-translation warning without closing the active session.</summary>
     public void SetUiTranslationRequired(bool required) => ((MainViewModel)DataContext).SetUiTranslationRequired(required);
@@ -210,6 +212,13 @@ public partial class MainWindow : Window
     }
 
     private void OnShowApplicationMenu(object sender, RoutedEventArgs e) => showApplicationMenu();
+
+    /// <summary>Opens the same source list from the preview for less frequent languages.</summary>
+    private void OnChooseOtherLanguage(object sender, RoutedEventArgs e)
+    {
+        SourceLanguagePicker.Focus();
+        SourceLanguagePicker.IsDropDownOpen = true;
+    }
 
     private void OnShowRawMarkdown(object sender, RoutedEventArgs e)
     {

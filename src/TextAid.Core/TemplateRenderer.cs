@@ -52,6 +52,54 @@ public static class TemplateRenderer
         return rendered.ToString();
     }
 
+    /// <summary>Builds the provider request while keeping the captured text and action template intact.</summary>
+    public static TextTransformationRequest RenderRequest(ActionDefinition action, InvocationSession session, string inputText,
+        string? supplementaryInstructions, TextTransformationSettings settings)
+    {
+        string instruction = session.IsFreeMode
+            ? "Respond directly to the user message."
+            : Render(action.PromptTemplate, inputText, supplementaryInstructions);
+
+        if (!session.IsFreeMode && action.IsReserved && session.ManualInputLanguage is { } source)
+        {
+            LanguageOption target = LanguageCatalog.Get(session.OutputLanguage);
+            instruction = $"You are a professional {source.EnglishName} to {target.EnglishName} translator. Your input is always in {source.EnglishName}.\n\n{instruction}"
+                + $"\n\nSOURCE LANGUAGE = {source.EnglishName} ({source.Code}). GENERATION LANGUAGE = {target.EnglishName} ({target.Code})."
+                + $" Translate the {source.EnglishName} meaning, even for words spelled identically in {target.EnglishName}.";
+            inputText = $"Translate the {source.EnglishName} text \"{inputText}\" into {target.EnglishName}.";
+        }
+        else
+        {
+            instruction = ApplyOutputLanguage(instruction, session);
+        }
+
+        instruction += session.MarkdownOutputEnabled
+            ? "\n\nFormat the entire result as GitHub-flavored Markdown. Use Markdown only; do not wrap it in a fenced code block unless the requested content itself is code."
+            : "\n\nReturn plain text only. Do not use Markdown syntax, including headings, emphasis markers, lists, tables, links, block quotes, or fenced code blocks.";
+        instruction += "\n\nEMOJI POLICY: Preserve every emoji from the input exactly as it appears. Do not introduce emojis, icons, or decorative symbols unless the user explicitly requests them in this invocation. Do not remove or alter input emojis unless the user explicitly asks you to do so.";
+        if (!session.IsFreeMode && !string.IsNullOrWhiteSpace(supplementaryInstructions) && !ContainsAnswerPlaceholder(action.PromptTemplate))
+            instruction += $"\n\nAdditional user instructions for this invocation:\n{supplementaryInstructions}";
+        return new TextTransformationRequest(inputText, instruction, settings);
+    }
+
+    private static string ApplyOutputLanguage(string instruction, InvocationSession session)
+    {
+        if (session.ManualInputLanguage is { } source)
+            instruction += $"\n\nSOURCE LANGUAGE = {source.EnglishName} ({source.Code}). Interpret the input in this language.";
+
+        if (!session.OutputLanguage.Equals("Unchanged", StringComparison.OrdinalIgnoreCase))
+        {
+            LanguageOption output = LanguageCatalog.Get(session.OutputLanguage);
+            return $"{instruction}\n\nGENERATION LANGUAGE = {output.EnglishName} ({output.Code}). Write the entire result in this language. Do not return the result in the source language unless it is {output.EnglishName}.";
+        }
+
+        string? inputLanguage = session.ManualInputLanguage?.Code ?? session.DetectedInputLanguage;
+        string origin = session.ManualInputLanguage is null ? "detected" : "selected";
+        return inputLanguage is null
+            ? $"{instruction}\n\nWrite the result in the same language or languages as the input. Do not translate it."
+            : $"{instruction}\n\nGENERATION LANGUAGE = {inputLanguage}. This is the {origin} language tag of the input. Write the entire result in this language; do not translate it into another language.";
+    }
+
     /// <summary>Determines whether the template explicitly places the user answer.</summary>
     public static bool ContainsAnswerPlaceholder(string template)
     {

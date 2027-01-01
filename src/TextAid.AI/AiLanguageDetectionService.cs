@@ -47,6 +47,7 @@ public sealed class AiLanguageDetectionService(ITextTransformationService servic
             }
 
             string? tag = language.GetString();
+            if (string.Equals(tag, "null", StringComparison.OrdinalIgnoreCase)) return null;
             if (tag is null || tag.Length > 63 || !Regex.IsMatch(tag, "\\A[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*\\z"))
             {
                 throw new LanguageDetectionResponseException("The language detection response contains an invalid language tag.");

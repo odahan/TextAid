@@ -34,6 +34,8 @@ public sealed class AiLanguageDetectionServiceTests
 
     [Theory]
     [InlineData("{\"language\":null}")]
+    [InlineData("{\"language\":\"null\"}")]
+    [InlineData("{\"language\":\"NULL\"}")]
     [InlineData("{\"language\":\"und\"}")]
     [InlineData("{\"language\":\"mul\"}")]
     [InlineData("{\"language\":\"zxx\"}")]

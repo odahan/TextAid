@@ -14,7 +14,8 @@ public static class QuickTranslationRouting
         return userLanguage;
     }
 
-    private static bool Matches(string? first, string second) =>
+    /// <summary>Compares languages by base code so regional variants use the same translation direction.</summary>
+    public static bool Matches(string? first, string second) =>
         !string.IsNullOrWhiteSpace(first) &&
         first.Split('-')[0].Equals(second.Split('-')[0], StringComparison.OrdinalIgnoreCase);
 }

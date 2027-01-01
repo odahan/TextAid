@@ -18,6 +18,11 @@ public static class LanguageCatalog
     /// <summary>Determines whether a language is in the TextAid catalog.</summary>
     public static bool IsSupported(string? language) => supported.Any(option => option.Code.Equals(language, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Resolves a configured or manually selected language to its canonical name and code.</summary>
+    public static LanguageOption Get(string code) =>
+        supported.FirstOrDefault(option => option.Code.Equals(code, StringComparison.OrdinalIgnoreCase))
+        ?? throw new ArgumentException("The selected language is not supported.", nameof(code));
+
     private static LanguageOption Create(string code)
     {
         CultureInfo culture = CultureInfo.GetCultureInfo(code);

@@ -166,12 +166,54 @@
                     <RowDefinition Height="10"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal">
-                    <TextBlock Text="{DynamicResource CapturedText}" FontSize="16" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding DetectedLanguageName}" d:Text="French"  FontSize="14" Foreground="{DynamicResource ForegroundAlternativeBrush}" Margin="30,2,0,0"/>
-                </StackPanel>
-                <StackPanel Grid.Row="0" Grid.Column="2" Orientation="Horizontal">
-                    <TextBlock Text="{DynamicResource PreviewLabel}" FontSize="16" FontWeight="SemiBold"/>
+                <Grid Grid.Row="0" Grid.Column="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{DynamicResource CapturedText}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="SourceLanguagePicker" Grid.Column="1" Margin="12,0,0,0" MinHeight="30"
+                              HorizontalAlignment="Left" MaxWidth="285" IsEnabled="{Binding CanSelectInputLanguage}"
+                              AutomationProperties.Name="{DynamicResource InputLanguageLabel}" ToolTip="{DynamicResource InputLanguageLabel}"
+                              ItemsSource="{Binding InputLanguages}" SelectedValuePath="Code" TextSearch.TextPath="EnglishName"
+                              SelectedValue="{Binding SelectedInputLanguage, Mode=TwoWay}">
+                        <ComboBox.Style>
+                            <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Setter Property="BorderBrush" Value="Transparent"/>
+                                <Style.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                    </Trigger>
+                                    <DataTrigger Binding="{Binding ShowTranslationChoices}" Value="True">
+                                        <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ComboBox.Style>
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock x:Name="SourceLabel" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"/>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBox}, Path=IsDropDownOpen}" Value="False">
+                                        <Setter TargetName="SourceLabel" Property="Text" Value="{Binding EnglishName}"/>
+                                        <Setter TargetName="SourceLabel" Property="Foreground" Value="{DynamicResource ForegroundAlternativeBrush}"/>
+                                    </DataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Code}" Value="Auto"/>
+                                            <Condition Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBox}, Path=IsDropDownOpen}" Value="False"/>
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="SourceLabel" Property="Text" Value="{Binding DataContext.AutomaticInputLabel, RelativeSource={RelativeSource AncestorType=ComboBox}}"/>
+                                    </MultiDataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </Grid>
+                <StackPanel Grid.Row="0" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{DynamicResource PreviewLabel}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <StackPanel Orientation="Horizontal" Margin="30,0,0,0" Visibility="{Binding MarkdownOutputEnabled, Converter={StaticResource BooleanToVisibilityConverter}}">
                         <Button Content="{DynamicResource RawMarkdownPreviewLabel}" Click="OnShowRawMarkdown" ToolTip="{DynamicResource RawMarkdownPreviewToolTip}" MinHeight="0" Padding="5,1" Margin="0,0,5,0"/>
                         <Button Content="{DynamicResource RenderedMarkdownPreviewLabel}" FontWeight="Bold" Click="OnShowRenderedMarkdown" ToolTip="{DynamicResource RenderedMarkdownPreviewToolTip}" MinHeight="0" Padding="5,1"/>
@@ -194,9 +236,41 @@
                 </Button>
                 <Border Grid.Row="2" Grid.Column="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="12">
                     <Grid>
-                        <FlowDocumentScrollViewer x:Name="MarkdownPreview" Visibility="Collapsed" IsTabStop="True" Focusable="True" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Rendered Markdown preview"/>
-                        <ScrollViewer x:Name="PlainTextPreview" VerticalScrollBarVisibility="Auto">
-                            <TextBox Text="{Binding OutputText, Mode=OneWay}" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" FontSize="14" IsReadOnly="true" AcceptsReturn="True"/>
+                        <Grid>
+                            <Grid.Style>
+                                <Style TargetType="Grid">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowTranslationChoices}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Grid.Style>
+                            <FlowDocumentScrollViewer x:Name="MarkdownPreview" Visibility="Collapsed" IsTabStop="True" Focusable="True" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Rendered Markdown preview"/>
+                            <ScrollViewer x:Name="PlainTextPreview" VerticalScrollBarVisibility="Auto">
+                                <TextBox Text="{Binding OutputText, Mode=OneWay}" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" FontSize="14" IsReadOnly="true" AcceptsReturn="True"/>
+                            </ScrollViewer>
+                        </Grid>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Center"
+                                      Visibility="{Binding ShowTranslationChoices, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <StackPanel MaxWidth="300" VerticalAlignment="Center">
+                                <TextBlock Text="{DynamicResource InputLanguageQuestion}" FontSize="16" FontWeight="SemiBold"
+                                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,14"/>
+                                <ItemsControl ItemsSource="{Binding TranslationDirections}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button ContentTemplate="{x:Null}" Margin="0,0,0,8" MinHeight="38"
+                                                    AutomationProperties.Name="{Binding Label}"
+                                                    Command="{Binding DataContext.TranslateFromCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding Source.Code}">
+                                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" TextAlignment="Center" Margin="8,4"/>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Button Content="{DynamicResource OtherInputLanguageLabel}" Click="OnChooseOtherLanguage"
+                                        Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderBrush="Transparent"/>
+                            </StackPanel>
                         </ScrollViewer>
                     </Grid>
                 </Border>

@@ -10,9 +10,13 @@ namespace TextAid.App.ViewModels;
 /// <summary>Exposes one short-lived result transaction to the session window.</summary>
 public sealed class MainViewModel : ObservableObject
 {
+    private const string AutomaticInput = "Auto";
     private string inputText;
     private ActionDefinition? selectedAction;
     private readonly Action processPreset;
+    private bool isChoosingAction;
+    private LanguageOption userLanguage = LanguageCatalog.Get("en");
+    private LanguageOption preferredLanguage = LanguageCatalog.Get("fr");
     private bool isFullLogActive;
     private bool isUiTranslationRequired;
     private ConnectionCategory? activeConnectionCategory;
@@ -28,7 +32,6 @@ public sealed class MainViewModel : ObservableObject
         Session = session;
         Session.LanguageDetectionChanged += (_, _) => UpdateDetectedLanguage();
         inputText = session.InputText;
-        UpdateDetectedLanguage();
         Actions = [];
         Presets = new ObservableCollection<ActionPreset>(Enumerable.Range(1, 4).Select(slot => new ActionPreset(slot, null)));
         this.isUiTranslationRequired = isUiTranslationRequired;
@@ -42,6 +45,9 @@ public sealed class MainViewModel : ObservableObject
         FreeCommand = new RelayCommand(free, () => CanEditSession);
         CancelCommand = new RelayCommand(close);
         SelectPresetCommand = new RelayCommand<ActionPreset>(SelectPreset, preset => preset?.Action is not null && CanEditSession);
+        TranslateFromCommand = new RelayCommand<string>(TranslateFrom, code => ShowTranslationChoices && LanguageCatalog.IsSupported(code));
+        RefreshInputLanguages();
+        UpdateDetectedLanguage();
     }
 
     /// <summary>Applies the prepared capture and enables the session controls.</summary>
@@ -54,9 +60,9 @@ public sealed class MainViewModel : ObservableObject
 
         Session.CompleteCapture(input, failed);
         inputText = input;
+        isChoosingAction = preferredActionId is null;
         Status = status;
         OnPropertyChanged(nameof(InputText));
-        OnPropertyChanged(nameof(Status));
         OnPropertyChanged(nameof(IsSessionPrepared));
         NotifyRequestChanged();
     }
@@ -80,12 +86,16 @@ public sealed class MainViewModel : ObservableObject
             if (IsTransforming || !SetProperty(ref selectedModelChoice, value)) return;
             Session.NextProfileId = value?.ProfileId;
             Session.CancelInputLanguageDetection();
+            UpdateDetectedLanguage();
         }
     }
 
-    /// <summary>Refreshes local profile choices without making any network request.</summary>
+    /// <summary>Applies the current language preferences and refreshes profile choices without a network request.</summary>
     public void RefreshModelChoices(ConfigurationSnapshot configuration, IReadOnlyList<ModelProfile> selectableProfiles)
     {
+        userLanguage = LanguageCatalog.Get(configuration.UserLanguage);
+        preferredLanguage = LanguageCatalog.Get(configuration.PreferredTranslationLanguage);
+        RefreshInputLanguages();
         string? previous = selectedModelChoice?.ProfileId;
         bool wasVisible = ShowModelSelector;
         ModelChoices.Clear();
@@ -123,26 +133,106 @@ public sealed class MainViewModel : ObservableObject
     private void TransferResult()
     {
         if (!Session.TransferResultToInput()) return;
+        isChoosingAction = false;
         partialOutput = null;
         inputText = Session.InputText;
         Status = UiStrings.Get("TransferredResultMessage");
         OnPropertyChanged(nameof(InputText));
         OnPropertyChanged(nameof(SelectedOutputLanguage));
-        OnPropertyChanged(nameof(Status));
-        UpdateDetectedLanguage();
         NotifyRequestChanged();
     }
+
+    /// <summary>Lists automatic detection and the two configured languages before all other sources.</summary>
+    public IReadOnlyList<LanguageOption> InputLanguages { get; private set; } = [];
+
+    /// <summary>Offers both directions for distinct language preferences.</summary>
+    public IReadOnlyList<TranslationDirection> TranslationDirections { get; private set; } = [];
+
+    /// <summary>Displays the current identification without restricting automatic detection to the manual catalog.</summary>
+    public string AutomaticInputLabel => Session.DetectedInputLanguage is not null
+        ? UiStrings.Get("DetectedInputLanguageFormat").Replace("{0}", DetectedLanguageName, StringComparison.Ordinal)
+        : string.IsNullOrEmpty(DetectedLanguageName) ? UiStrings.Get("AutomaticInputLanguageLabel") : DetectedLanguageName;
+
+    public bool CanSelectInputLanguage => IsSessionPrepared && !string.IsNullOrWhiteSpace(InputText)
+        && (!IsTransforming || (SelectedAction?.IsReserved == true && !Session.IsFreeMode));
+
+    private bool CanTranslateFromSource => !Session.IsFreeMode && (isChoosingAction || SelectedAction?.IsReserved == true);
+
+    /// <summary>Offers translation in an empty preview while choosing an action or waiting for a source.</summary>
+    public bool ShowTranslationChoices => Session.State == InvocationState.Ready && CanTranslateFromSource && Session.IsInputLanguageUndetermined
+        && Session.OutputLanguage.Equals("Unchanged", StringComparison.OrdinalIgnoreCase);
+
+    private bool WaitingForTranslationLanguage => ShowTranslationChoices && SelectedAction?.IsReserved == true;
+
+    /// <summary>Applies an explicit source immediately for Translate, leaving other chosen actions under user control.</summary>
+    public string SelectedInputLanguage
+    {
+        get => Session.ManualInputLanguage?.Code ?? AutomaticInput;
+        set
+        {
+            if (!CanSelectInputLanguage || string.IsNullOrEmpty(value) || value == SelectedInputLanguage) return;
+            if (CanTranslateFromSource && isChoosingAction) SelectedAction = FindAction("translate");
+            Session.SetManualInputLanguage(value == AutomaticInput ? null : value);
+            Status = UiStrings.Get("ReadyToProcessMessage");
+            OnPropertyChanged(nameof(SelectedOutputLanguage));
+            NotifyRequestChanged();
+            if (CanTranslateFromSource && !WaitingForTranslationLanguage) processPreset();
+        }
+    }
+
+    private void TranslateFrom(string? code)
+    {
+        if (ShowTranslationChoices && code is not null) SelectedInputLanguage = code;
+    }
+
+    private void RefreshInputLanguages()
+    {
+        string automatic = UiStrings.Get("AutomaticInputLanguageLabel");
+        InputLanguages =
+        [
+            new LanguageOption(AutomaticInput, automatic, automatic, automatic),
+            .. new[] { preferredLanguage, userLanguage }
+                .Concat(LanguageCatalog.Supported.OrderBy(language => language.EnglishName, StringComparer.CurrentCultureIgnoreCase))
+                .DistinctBy(language => language.Code)
+        ];
+        TranslationDirections = QuickTranslationRouting.Matches(userLanguage.Code, preferredLanguage.Code)
+            ? []
+            : [new(preferredLanguage, userLanguage), new(userLanguage, preferredLanguage)];
+        OnPropertyChanged(nameof(InputLanguages));
+        OnPropertyChanged(nameof(SelectedInputLanguage));
+        OnPropertyChanged(nameof(TranslationDirections));
+    }
+
+    /// <summary>Resolves automatic routing or pauses the current translation for an explicit language choice.</summary>
+    public bool TryResolveTranslationDestination(string? inputLanguage)
+    {
+        if (!Session.OutputLanguage.Equals("Unchanged", StringComparison.OrdinalIgnoreCase)) return true;
+        if (inputLanguage is not null)
+        {
+            Session.SelectAutomaticTranslationDestination(inputLanguage, userLanguage.Code, preferredLanguage.Code);
+            OnPropertyChanged(nameof(SelectedOutputLanguage));
+            return true;
+        }
+
+        Session.InvalidateForLanguageChoice();
+        partialOutput = null;
+        Status = UiStrings.Get("ReadyToProcessMessage");
+        NotifyRequestChanged();
+        return false;
+    }
+
     public IReadOnlyList<LanguageOption> OutputLanguages => outputLanguages;
     public string SelectedOutputLanguage
     {
         get => Session.OutputLanguage;
         set
         {
-            string selectedLanguage = string.IsNullOrWhiteSpace(value) ? "Unchanged" : value;
-            if (string.Equals(Session.OutputLanguage, selectedLanguage, StringComparison.OrdinalIgnoreCase)) return;
-            Session.OutputLanguage = selectedLanguage;
+            if (string.IsNullOrWhiteSpace(value) || string.Equals(Session.OutputLanguage, value, StringComparison.OrdinalIgnoreCase)) return;
+            if (isChoosingAction && ShowTranslationChoices) SelectedAction = FindAction("translate");
+            Session.OutputLanguage = value;
             OnPropertyChanged();
-            if (!string.IsNullOrWhiteSpace(InputText) && SelectedAction is not null) processPreset();
+            NotifyLanguageChoicesChanged();
+            if (!string.IsNullOrWhiteSpace(InputText) && SelectedAction is not null && !WaitingForTranslationLanguage) processPreset();
         }
     }
     public bool MarkdownOutputEnabled
@@ -153,7 +243,7 @@ public sealed class MainViewModel : ObservableObject
             if (Session.MarkdownOutputEnabled == value) return;
             Session.MarkdownOutputEnabled = value;
             OnPropertyChanged();
-            if (!string.IsNullOrWhiteSpace(InputText) && SelectedAction is not null) processPreset();
+            if (!string.IsNullOrWhiteSpace(InputText) && SelectedAction is not null && !WaitingForTranslationLanguage) processPreset();
         }
     }
     public ObservableCollection<ActionPreset> Presets { get; }
@@ -163,6 +253,7 @@ public sealed class MainViewModel : ObservableObject
         set
         {
             if (!SetProperty(ref selectedAction, value)) return;
+            isChoosingAction = false;
             if (IsTransforming) ResetModelChoice();
             Session.InvalidateResult();
             Session.ActionId = value?.Id;
@@ -171,7 +262,6 @@ public sealed class MainViewModel : ObservableObject
                 Session.OutputLanguage = value?.OutputLanguageDefault ?? "Unchanged";
                 OnPropertyChanged(nameof(SelectedOutputLanguage));
             }
-            OnPropertyChanged(nameof(CanProcess));
             NotifyRequestChanged();
         }
     }
@@ -184,28 +274,37 @@ public sealed class MainViewModel : ObservableObject
             if (IsTransforming) ResetModelChoice();
             Session.SetInputText(value);
             OnPropertyChanged(nameof(SelectedOutputLanguage));
-            UpdateDetectedLanguage();
             NotifyRequestChanged();
         }
     }
 
     private void NotifyRequestChanged()
     {
+        NotifyLanguageChoicesChanged();
         OnPropertyChanged(nameof(OutputText));
         OnPropertyChanged(nameof(IsTransforming));
         OnPropertyChanged(nameof(CanUseResult));
         OnPropertyChanged(nameof(CanReplaceResult));
-        OnPropertyChanged(nameof(CanProcess));
         ReplaceCommand.NotifyCanExecuteChanged();
         CopyCommand.NotifyCanExecuteChanged();
         TransferResultCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanSelectModel));
-        ProcessCommand.NotifyCanExecuteChanged();
         InstructionsCommand.NotifyCanExecuteChanged();
         NewCommand.NotifyCanExecuteChanged();
         FreeCommand.NotifyCanExecuteChanged();
         SelectPresetCommand.NotifyCanExecuteChanged();
     }
+
+    private void NotifyLanguageChoicesChanged()
+    {
+        OnPropertyChanged(nameof(CanSelectInputLanguage));
+        OnPropertyChanged(nameof(ShowTranslationChoices));
+        OnPropertyChanged(nameof(Status));
+        OnPropertyChanged(nameof(CanProcess));
+        ProcessCommand.NotifyCanExecuteChanged();
+        TranslateFromCommand.NotifyCanExecuteChanged();
+    }
+
     public string? OutputText => IsTransforming ? partialOutput : Session.OutputText;
     /// <summary>Gets the AI-detected language name or the current detection status.</summary>
     public string DetectedLanguageName
@@ -213,7 +312,11 @@ public sealed class MainViewModel : ObservableObject
         get => detectedLanguageName;
         private set => SetProperty(ref detectedLanguageName, value);
     }
-    public string Status { get; private set; } = string.Empty;
+    public string Status
+    {
+        get => WaitingForTranslationLanguage ? UiStrings.Get("InputLanguageUndeterminedMessage") : field;
+        private set;
+    } = string.Empty;
     public bool IsFullLogActive
     {
         get => isFullLogActive;
@@ -256,7 +359,7 @@ public sealed class MainViewModel : ObservableObject
     public bool IsTransforming => Session.State == InvocationState.Transforming;
     public bool CanUseResult => Session.HasCurrentResult;
     public bool CanReplaceResult => CanUseResult && Session.SourceWindow != 0;
-    public bool CanProcess => CanEditSession && !string.IsNullOrWhiteSpace(InputText) && SelectedAction is not null;
+    public bool CanProcess => CanEditSession && !string.IsNullOrWhiteSpace(InputText) && SelectedAction is not null && !WaitingForTranslationLanguage;
     public IRelayCommand ReplaceCommand { get; }
     public IRelayCommand CopyCommand { get; }
     public IRelayCommand TransferResultCommand { get; }
@@ -266,13 +369,14 @@ public sealed class MainViewModel : ObservableObject
     public IRelayCommand FreeCommand { get; }
     public IRelayCommand CancelCommand { get; }
     public IRelayCommand<ActionPreset> SelectPresetCommand { get; }
+    public IRelayCommand<string> TranslateFromCommand { get; }
 
     /// <summary>Selects the action assigned to a quick preset.</summary>
     public void SelectPreset(ActionPreset? preset)
     {
         if (preset?.Action is null || !CanEditSession) return;
         SelectedAction = preset.Action;
-        processPreset();
+        if (!WaitingForTranslationLanguage) processPreset();
     }
 
     /// <summary>Assigns an existing action to a quick preset and refreshes its caption.</summary>
@@ -302,6 +406,8 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>Notifies action captions after the active UI locale changes.</summary>
     public void RefreshLocalizedActionLabels()
     {
+        RefreshInputLanguages();
+        UpdateDetectedLanguage();
         outputLanguages = CreateOutputLanguages();
         OnPropertyChanged(nameof(OutputLanguages));
         OnPropertyChanged(nameof(SelectedOutputLanguage));
@@ -316,21 +422,7 @@ public sealed class MainViewModel : ObservableObject
         partialOutput = null;
         Session.State = InvocationState.Failed;
         Status = message;
-        OnPropertyChanged(nameof(OutputText));
-        OnPropertyChanged(nameof(Status));
-        OnPropertyChanged(nameof(IsTransforming));
-        OnPropertyChanged(nameof(CanUseResult));
-        OnPropertyChanged(nameof(CanReplaceResult));
-        OnPropertyChanged(nameof(CanProcess));
-        ReplaceCommand.NotifyCanExecuteChanged();
-        CopyCommand.NotifyCanExecuteChanged();
-        TransferResultCommand.NotifyCanExecuteChanged();
-        OnPropertyChanged(nameof(CanSelectModel));
-        ProcessCommand.NotifyCanExecuteChanged();
-        InstructionsCommand.NotifyCanExecuteChanged();
-        NewCommand.NotifyCanExecuteChanged();
-        FreeCommand.NotifyCanExecuteChanged();
-        SelectPresetCommand.NotifyCanExecuteChanged();
+        NotifyRequestChanged();
     }
 
     /// <summary>Publishes the completed local transformation to the preview.</summary>
@@ -341,21 +433,7 @@ public sealed class MainViewModel : ObservableObject
         Status = Session.SourceWindow == 0
             ? UiStrings.Get("ReviewResultCopyMessage")
             : UiStrings.Get("ReviewResultReplaceMessage");
-        OnPropertyChanged(nameof(OutputText));
-        OnPropertyChanged(nameof(Status));
-        OnPropertyChanged(nameof(IsTransforming));
-        OnPropertyChanged(nameof(CanUseResult));
-        OnPropertyChanged(nameof(CanReplaceResult));
-        OnPropertyChanged(nameof(CanProcess));
-        ReplaceCommand.NotifyCanExecuteChanged();
-        CopyCommand.NotifyCanExecuteChanged();
-        TransferResultCommand.NotifyCanExecuteChanged();
-        OnPropertyChanged(nameof(CanSelectModel));
-        ProcessCommand.NotifyCanExecuteChanged();
-        InstructionsCommand.NotifyCanExecuteChanged();
-        NewCommand.NotifyCanExecuteChanged();
-        FreeCommand.NotifyCanExecuteChanged();
-        SelectPresetCommand.NotifyCanExecuteChanged();
+        NotifyRequestChanged();
     }
 
     /// <summary>Clears the current result and prepares a safe manual-input session.</summary>
@@ -363,6 +441,7 @@ public sealed class MainViewModel : ObservableObject
     {
         ResetModelChoice();
         Session.ResetForNewInput();
+        isChoosingAction = true;
         inputText = string.Empty;
         UpdateDetectedLanguage();
         selectedAction = Actions.FirstOrDefault();
@@ -371,21 +450,7 @@ public sealed class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(InputText));
         OnPropertyChanged(nameof(SelectedOutputLanguage));
         OnPropertyChanged(nameof(SelectedAction));
-        OnPropertyChanged(nameof(OutputText));
-        OnPropertyChanged(nameof(Status));
-        OnPropertyChanged(nameof(IsTransforming));
-        OnPropertyChanged(nameof(CanUseResult));
-        OnPropertyChanged(nameof(CanReplaceResult));
-        OnPropertyChanged(nameof(CanProcess));
-        ReplaceCommand.NotifyCanExecuteChanged();
-        CopyCommand.NotifyCanExecuteChanged();
-        TransferResultCommand.NotifyCanExecuteChanged();
-        OnPropertyChanged(nameof(CanSelectModel));
-        ProcessCommand.NotifyCanExecuteChanged();
-        InstructionsCommand.NotifyCanExecuteChanged();
-        NewCommand.NotifyCanExecuteChanged();
-        FreeCommand.NotifyCanExecuteChanged();
-        SelectPresetCommand.NotifyCanExecuteChanged();
+        NotifyRequestChanged();
     }
 
     /// <summary>Displays an isolated Free input in the session without retaining a replacement target.</summary>
@@ -393,40 +458,21 @@ public sealed class MainViewModel : ObservableObject
     {
         ResetModelChoice();
         Session.StartFreeInput(input);
+        isChoosingAction = false;
         inputText = input;
         UpdateDetectedLanguage();
         OnPropertyChanged(nameof(InputText));
         OnPropertyChanged(nameof(SelectedOutputLanguage));
-        OnPropertyChanged(nameof(DetectedLanguageName));
-        OnPropertyChanged(nameof(OutputText));
-        OnPropertyChanged(nameof(CanUseResult));
-        OnPropertyChanged(nameof(CanReplaceResult));
-        OnPropertyChanged(nameof(CanProcess));
-        CopyCommand.NotifyCanExecuteChanged();
-        TransferResultCommand.NotifyCanExecuteChanged();
-        OnPropertyChanged(nameof(CanSelectModel));
-        ReplaceCommand.NotifyCanExecuteChanged();
-        ProcessCommand.NotifyCanExecuteChanged();
+        NotifyRequestChanged();
     }
 
     /// <summary>Updates controls for a processing request started by the user.</summary>
     public void ShowTransforming(string message)
     {
+        isChoosingAction = false;
         partialOutput = null;
         Status = message;
-        OnPropertyChanged(nameof(Status));
-        OnPropertyChanged(nameof(OutputText));
-        OnPropertyChanged(nameof(IsTransforming));
-        OnPropertyChanged(nameof(CanUseResult));
-        OnPropertyChanged(nameof(CanReplaceResult));
-        OnPropertyChanged(nameof(CanProcess));
-        ReplaceCommand.NotifyCanExecuteChanged();
-        CopyCommand.NotifyCanExecuteChanged();
-        TransferResultCommand.NotifyCanExecuteChanged();
-        OnPropertyChanged(nameof(CanSelectModel));
-        ProcessCommand.NotifyCanExecuteChanged();
-        FreeCommand.NotifyCanExecuteChanged();
-        SelectPresetCommand.NotifyCanExecuteChanged();
+        NotifyRequestChanged();
     }
 
     /// <summary>Updates the incomplete preview without publishing a usable session result.</summary>
@@ -439,9 +485,6 @@ public sealed class MainViewModel : ObservableObject
 
     /// <summary>Updates the visible Full log warning when the Settings toggles change.</summary>
     public void SetFullLogActive(bool active) => IsFullLogActive = active;
-
-    /// <summary>Refreshes the output-language selection after automatic translation routing.</summary>
-    public void RefreshOutputLanguage() => OnPropertyChanged(nameof(SelectedOutputLanguage));
 
     /// <summary>Updates the locale-cache warning after a cache or UI-language preference changes.</summary>
     public void SetUiTranslationRequired(bool required) => IsUiTranslationRequired = required;
@@ -473,29 +516,34 @@ public sealed class MainViewModel : ObservableObject
 
     private void UpdateDetectedLanguage()
     {
+        DetectedLanguageName = GetDetectedLanguageName();
+        OnPropertyChanged(nameof(AutomaticInputLabel));
+        OnPropertyChanged(nameof(SelectedInputLanguage));
+        NotifyLanguageChoicesChanged();
+    }
+
+    private string GetDetectedLanguageName()
+    {
         if (Session.IsDetectingInputLanguage)
         {
-            DetectedLanguageName = UiStrings.Get("DetectingInputLanguageLabel");
-            return;
+            return UiStrings.Get("DetectingInputLanguageLabel");
         }
         if (Session.InputLanguageDetectionFailed)
         {
-            DetectedLanguageName = UiStrings.Get("InputLanguageDetectionFailedLabel");
-            return;
+            return UiStrings.Get("InputLanguageDetectionFailedLabel");
         }
         string? languageCode = Session.DetectedInputLanguage;
         if (languageCode is null)
         {
-            DetectedLanguageName = Session.IsInputLanguageDetectionComplete ? UiStrings.Get("InputLanguageUndeterminedLabel") : string.Empty;
-            return;
+            return Session.IsInputLanguageDetectionComplete ? UiStrings.Get("InputLanguageUndeterminedLabel") : string.Empty;
         }
         try
         {
-            DetectedLanguageName = CultureInfo.GetCultureInfo(languageCode).EnglishName;
+            return CultureInfo.GetCultureInfo(languageCode).EnglishName;
         }
         catch (CultureNotFoundException)
         {
-            DetectedLanguageName = languageCode;
+            return languageCode;
         }
     }
 
@@ -504,6 +552,12 @@ public sealed class MainViewModel : ObservableObject
         string unchanged = UiStrings.Get("UnchangedOutputLanguageLabel");
         return [new LanguageOption("Unchanged", unchanged, unchanged, unchanged), .. LanguageCatalog.Supported];
     }
+}
+
+/// <summary>Describes a one-click translation using the current language preferences.</summary>
+public sealed record TranslationDirection(LanguageOption Source, LanguageOption Destination)
+{
+    public string Label => $"{Source.EnglishName} → {Destination.EnglishName}";
 }
 
 /// <summary>Represents a transient choice, with null identifying neutral Default routing.</summary>
